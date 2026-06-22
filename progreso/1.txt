@@ -1,0 +1,13 @@
+✅ Crear proyecto Next.js
+
+✅ Crear página principal
+
+⬜ Seleccionar PDF
+
+⬜ Leer contenido del PDF
+
+⬜ Conectar Gemini
+
+⬜ Generar resumen
+
+⬜ Generar 10 preguntas tipo test
