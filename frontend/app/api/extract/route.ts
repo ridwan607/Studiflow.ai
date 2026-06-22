@@ -17,12 +17,6 @@ export async function POST(request: Request) {
       );
     }
 
-    console.log("Archivo recibido:", {
-      name: archivo.name,
-      size: archivo.size,
-      type: archivo.type,
-    });
-
     const buffer = Buffer.from(await archivo.arrayBuffer());
 
     parser = new PDFParse({
@@ -31,13 +25,26 @@ export async function POST(request: Request) {
 
     const resultado = await parser.getText();
 
-    console.log("Texto extraído correctamente");
+    const textoLimpio = resultado.text
+      .replace(/--\s*\d+\s*of\s*\d+\s*--/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (textoLimpio.length < 500) {
+      return Response.json({
+        mensaje:
+          "PDF procesado, pero no se ha encontrado texto suficiente. Prueba con un PDF donde el texto se pueda seleccionar.",
+        paginas: resultado.total ?? 0,
+        caracteres: textoLimpio.length,
+        texto: textoLimpio,
+      });
+    }
 
     return Response.json({
       mensaje: "PDF procesado correctamente",
       paginas: resultado.total ?? 0,
-      caracteres: resultado.text.length,
-      texto: resultado.text.slice(0, 1000),
+      caracteres: textoLimpio.length,
+      texto: textoLimpio.slice(0, 90000),
     });
   } catch (error) {
     console.error("ERROR REAL PROCESANDO PDF:", error);
