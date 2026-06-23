@@ -4,6 +4,8 @@ type Pregunta = {
   respuesta: string;
 };
 
+const MAX_TEXT_LENGTH = 20000;
+
 function limpiarTexto(texto: string) {
   return texto
     .replace(/--\s*\d+\s*of\s*\d+\s*--/g, "")
@@ -101,8 +103,6 @@ El documento parece tratar principalmente sobre: ${palabrasClave
 Puntos principales:
 
 ${puntos.map((frase, index) => `${index + 1}. ${frase}.`).join("\n")}
-
-Nota: este resumen está generado con una versión local sin IA de pago. Más adelante se sustituirá por OpenAI/Gemini para obtener resultados más precisos.
 `;
 }
 
@@ -150,12 +150,12 @@ export async function POST(request: Request) {
 
     if (!texto || typeof texto !== "string") {
       return Response.json(
-        { error: "No se ha recibido texto" },
+        { error: "No se ha recibido texto válido." },
         { status: 400 }
       );
     }
 
-    const textoLimpio = limpiarTexto(texto);
+    const textoLimpio = limpiarTexto(texto).slice(0, MAX_TEXT_LENGTH);
     const frases = obtenerFrases(textoLimpio);
     const palabrasClave = obtenerPalabrasClave(textoLimpio);
 
@@ -175,7 +175,7 @@ export async function POST(request: Request) {
     console.error(error);
 
     return Response.json(
-      { error: "Error generando contenido" },
+      { error: "Error generando contenido." },
       { status: 500 }
     );
   }
