@@ -18,10 +18,18 @@ function limpiarTexto(texto: string) {
 }
 
 function obtenerFrases(texto: string) {
-  return texto
-    .split(/[.!?]/)
-    .map((frase) => frase.trim())
-    .filter((frase) => frase.length > 80 && frase.length < 260);
+  const frases = texto
+    .split(/(?<=[.!?])\s+/)
+    .map((frase) =>
+      frase
+        .replace(/\s+/g, " ")
+        .replace(/^[\d\s\-–—.)]+/, "")
+        .trim()
+    )
+    .filter((frase) => frase.length > 70 && frase.length < 260)
+    .filter((frase) => /[a-záéíóúñ]/i.test(frase));
+
+  return Array.from(new Set(frases));
 }
 
 function obtenerPalabrasClave(texto: string) {
@@ -61,6 +69,32 @@ function obtenerPalabrasClave(texto: string) {
     "y",
     "o",
     "un",
+    "sus",
+    "más",
+    "sin",
+    "han",
+    "hay",
+    "muy",
+    "todo",
+    "todos",
+    "cada",
+    "esto",
+    "esa",
+    "ese",
+    "esas",
+    "esos",
+    "así",
+    "solo",
+    "forma",
+    "parte",
+    "caso",
+    "tipo",
+    "través",
+    "mediante",
+    "tener",
+    "tiene",
+    "debe",
+    "deben",
   ]);
 
   const palabras = texto
@@ -79,7 +113,7 @@ function obtenerPalabrasClave(texto: string) {
 
   return Array.from(conteo.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 12)
+    .slice(0, 20)
     .map(([palabra]) => palabra);
 }
 
@@ -94,6 +128,83 @@ function mezclarArray<T>(array: T[]): T[] {
   return copia;
 }
 
+function recortarOpcion(texto: string) {
+  const limpio = texto.replace(/\s+/g, " ").trim();
+
+  if (limpio.length <= 170) {
+    return limpio;
+  }
+
+  return `${limpio.slice(0, 167).trim()}...`;
+}
+
+function normalizarComparacion(texto: string) {
+  return texto
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function obtenerFrasesRelacionadas(
+  frases: string[],
+  keyword: string,
+  fraseCorrecta: string
+) {
+  const keywordNormalizada = keyword.toLowerCase();
+
+  const relacionadas = frases.filter((frase) => {
+    const fraseNormalizada = frase.toLowerCase();
+
+    return (
+      frase !== fraseCorrecta &&
+      fraseNormalizada.includes(keywordNormalizada)
+    );
+  });
+
+  const restantes = frases.filter((frase) => frase !== fraseCorrecta);
+
+  return [...relacionadas, ...restantes];
+}
+
+function generarOpcionesDesdeDocumento(
+  frases: string[],
+  fraseCorrecta: string,
+  keyword: string
+) {
+  const respuestaCorrecta = recortarOpcion(fraseCorrecta);
+
+  const candidatas = obtenerFrasesRelacionadas(frases, keyword, fraseCorrecta)
+    .map(recortarOpcion)
+    .filter((opcion) => opcion.length > 40)
+    .filter(
+      (opcion) =>
+        normalizarComparacion(opcion) !==
+        normalizarComparacion(respuestaCorrecta)
+    );
+
+  const opcionesUnicas = Array.from(new Set(candidatas));
+  const distractores = opcionesUnicas.slice(0, 3);
+
+  while (distractores.length < 3) {
+    const alternativasReserva = [
+      "El documento no presenta esta idea como uno de sus puntos principales.",
+      "Esta afirmación no resume correctamente el contenido tratado en el documento.",
+      "La afirmación mezcla conceptos, pero no representa la idea central del apartado.",
+    ];
+
+    const alternativa = alternativasReserva[distractores.length];
+
+    if (!distractores.includes(alternativa)) {
+      distractores.push(alternativa);
+    } else {
+      break;
+    }
+  }
+
+  return mezclarArray([respuestaCorrecta, ...distractores]);
+}
+
 function generarResumen(frases: string[], palabrasClave: string[]) {
   const puntos = frases.slice(0, 7);
 
@@ -101,33 +212,54 @@ function generarResumen(frases: string[], palabrasClave: string[]) {
 Resumen generado automáticamente:
 
 El documento parece tratar principalmente sobre: ${palabrasClave
-    .slice(0, 6)
+    .slice(0, 8)
     .join(", ")}.
 
 Puntos principales:
 
-${puntos.map((frase, index) => `${index + 1}. ${frase}.`).join("\n")}
+${puntos.map((frase, index) => `${index + 1}. ${frase}`).join("\n")}
 `;
 }
 
-function generarPreguntaTest(frase: string, keyword: string): Pregunta {
-  const respuestaCorrecta = frase.slice(0, 150);
+function generarPreguntaTest(
+  frases: string[],
+  frase: string,
+  keyword: string,
+  index: number
+): Pregunta {
+  const respuestaCorrecta = recortarOpcion(frase);
+  const opciones = generarOpcionesDesdeDocumento(frases, frase, keyword);
 
-  const opciones = mezclarArray([
-    respuestaCorrecta,
-    "Es un concepto que no aparece relacionado con el contenido del documento",
-    "Se utiliza únicamente para diseño gráfico y edición multimedia",
-    "Hace referencia exclusivamente a redes sociales y marketing digital",
-  ]);
+  const plantillas = [
+    `Según el documento, ¿cuál de estas afirmaciones está más relacionada con "${keyword}"?`,
+    `¿Qué afirmación resume mejor una idea del documento sobre "${keyword}"?`,
+    `A partir del contenido del documento, selecciona la afirmación correcta relacionada con "${keyword}".`,
+    `¿Cuál de las siguientes opciones aparece mejor apoyada por el documento?`,
+    `Según el contenido del documento, ¿qué opción es la más adecuada?`,
+    `¿Cuál de estas afirmaciones se corresponde mejor con el documento?`,
+  ];
 
   return {
     tipo: "test",
-    pregunta: `Según el documento, ¿qué afirmación relacionada con "${keyword}" es correcta?`,
+    pregunta: plantillas[index % plantillas.length],
     opciones,
     respuesta: respuestaCorrecta,
     explicacion:
-      "Esta pregunta se basa en una frase extraída del documento. La respuesta correcta es la opción que recoge la afirmación más relacionada con el contenido original.",
+      "La respuesta correcta se ha extraído directamente de una frase del documento. Las otras opciones pueden parecer relacionadas, pero no son la afirmación concreta usada como base para esta pregunta.",
   };
+}
+
+function crearFraseFalsa(frase: string, keyword: string, index: number) {
+  const fraseRecortada = recortarOpcion(frase);
+
+  const falsas = [
+    `El documento indica que "${keyword}" no tiene relación con el tema principal tratado.`,
+    `Según el documento, el concepto "${keyword}" se utiliza únicamente como ejemplo secundario y no afecta al contenido principal.`,
+    `El documento afirma que la idea siguiente es incorrecta: ${fraseRecortada}`,
+    `El documento sostiene que "${keyword}" no aparece vinculado a ninguna explicación relevante.`,
+  ];
+
+  return falsas[index % falsas.length];
 }
 
 function generarPreguntaVerdaderoFalso(
@@ -140,22 +272,41 @@ function generarPreguntaVerdaderoFalso(
   if (esVerdadera) {
     return {
       tipo: "verdadero_falso",
-      pregunta: `Verdadero o falso: ${frase.slice(0, 180)}.`,
+      pregunta: `Verdadero o falso: ${recortarOpcion(frase)}`,
       opciones: ["Verdadero", "Falso"],
       respuesta: "Verdadero",
       explicacion:
-        "La afirmación se ha construido a partir de una frase del documento, por eso se considera verdadera.",
+        "La afirmación es verdadera porque procede de una frase detectada dentro del propio documento.",
     };
   }
 
   return {
     tipo: "verdadero_falso",
-    pregunta: `Verdadero o falso: El concepto "${keyword}" no está relacionado con el contenido principal del documento.`,
+    pregunta: `Verdadero o falso: ${crearFraseFalsa(frase, keyword, index)}`,
     opciones: ["Verdadero", "Falso"],
     respuesta: "Falso",
     explicacion:
-      "La afirmación es falsa porque el concepto aparece entre los elementos relevantes detectados en el documento.",
+      "La afirmación es falsa porque contradice o distorsiona la relación del concepto con el contenido del documento.",
   };
+}
+
+function ordenarFrasesParaPreguntas(frases: string[], palabrasClave: string[]) {
+  const frasesConPuntuacion = frases.map((frase) => {
+    const fraseLower = frase.toLowerCase();
+
+    const puntuacion = palabrasClave.reduce((total, palabra) => {
+      return fraseLower.includes(palabra.toLowerCase()) ? total + 1 : total;
+    }, 0);
+
+    return {
+      frase,
+      puntuacion,
+    };
+  });
+
+  return frasesConPuntuacion
+    .sort((a, b) => b.puntuacion - a.puntuacion)
+    .map((item) => item.frase);
 }
 
 function generarPreguntas(
@@ -165,29 +316,73 @@ function generarPreguntas(
   tipoPregunta: TipoPregunta
 ): Pregunta[] {
   const preguntas: Pregunta[] = [];
+  const frasesOrdenadas = ordenarFrasesParaPreguntas(frases, palabrasClave);
 
-  for (let i = 0; i < cantidad; i++) {
-    const frase = frases[i % frases.length];
+  const frasesUsadas = new Set<string>();
+  const preguntasUsadas = new Set<string>();
+
+  const normalizar = (texto: string) =>
+    texto
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  for (let i = 0; i < frasesOrdenadas.length; i++) {
+    if (preguntas.length >= cantidad) break;
+
+    const frase = frasesOrdenadas[i];
+    const fraseNormalizada = normalizar(frase);
+
+    if (frasesUsadas.has(fraseNormalizada)) {
+      continue;
+    }
+
     const keyword =
-      palabrasClave[i % palabrasClave.length] || "concepto principal";
+      palabrasClave[preguntas.length % palabrasClave.length] ||
+      "concepto principal";
+
+    let nuevaPregunta: Pregunta;
 
     if (tipoPregunta === "test") {
-      preguntas.push(generarPreguntaTest(frase, keyword));
-      continue;
-    }
-
-    if (tipoPregunta === "verdadero_falso") {
-      preguntas.push(generarPreguntaVerdaderoFalso(frase, keyword, i));
-      continue;
-    }
-
-    if (tipoPregunta === "mixto") {
-      if (i % 2 === 0) {
-        preguntas.push(generarPreguntaTest(frase, keyword));
+      nuevaPregunta = generarPreguntaTest(
+        frasesOrdenadas,
+        frase,
+        keyword,
+        preguntas.length
+      );
+    } else if (tipoPregunta === "verdadero_falso") {
+      nuevaPregunta = generarPreguntaVerdaderoFalso(
+        frase,
+        keyword,
+        preguntas.length
+      );
+    } else {
+      if (preguntas.length % 2 === 0) {
+        nuevaPregunta = generarPreguntaTest(
+          frasesOrdenadas,
+          frase,
+          keyword,
+          preguntas.length
+        );
       } else {
-        preguntas.push(generarPreguntaVerdaderoFalso(frase, keyword, i));
+        nuevaPregunta = generarPreguntaVerdaderoFalso(
+          frase,
+          keyword,
+          preguntas.length
+        );
       }
     }
+
+    const preguntaNormalizada = normalizar(nuevaPregunta.pregunta);
+
+    if (preguntasUsadas.has(preguntaNormalizada)) {
+      continue;
+    }
+
+    frasesUsadas.add(fraseNormalizada);
+    preguntasUsadas.add(preguntaNormalizada);
+    preguntas.push(nuevaPregunta);
   }
 
   return preguntas;
@@ -223,22 +418,31 @@ export async function POST(request: Request) {
     const frases = obtenerFrases(textoLimpio);
     const palabrasClave = obtenerPalabrasClave(textoLimpio);
 
-    if (frases.length < 3) {
+    if (frases.length < 4) {
       return Response.json(
-        { error: "No hay suficiente texto útil para generar contenido." },
+        {
+          error:
+            "No hay suficiente texto útil para generar preguntas. Prueba con un PDF más claro o con más contenido seleccionable.",
+        },
         { status: 400 }
       );
     }
 
+    const preguntasGeneradas = generarPreguntas(
+      frases,
+      palabrasClave,
+      cantidadValida,
+      tipoPregunta
+    );
+
     return Response.json({
       resumen: generarResumen(frases, palabrasClave),
-      preguntas: generarPreguntas(
-        frases,
-        palabrasClave,
-        cantidadValida,
-        tipoPregunta
-      ),
+      preguntas: preguntasGeneradas,
       palabrasClave,
+      aviso:
+        preguntasGeneradas.length < cantidadValida
+          ? `Solo se han podido generar ${preguntasGeneradas.length} preguntas distintas sin repetir contenido.`
+          : null,
     });
   } catch (error) {
     console.error(error);

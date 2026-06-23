@@ -199,7 +199,7 @@ export default function Home() {
     setModo("examen");
 
     try {
-      const respuesta = await fetch("/api/generate", {
+      const respuesta = await fetch("/api/generate-gemini", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -208,6 +208,7 @@ export default function Home() {
           texto,
           cantidadPreguntas,
           tipoPregunta,
+          variacion: Date.now(),
         }),
       });
 
@@ -218,6 +219,7 @@ export default function Home() {
         return;
       }
 
+      setMensaje(datos.aviso || "");
       setResumen(datos.resumen);
       setPreguntas(datos.preguntas);
       setPalabrasClave(datos.palabrasClave || []);
@@ -463,23 +465,31 @@ ${descripcionResultado}
     (pregunta, index) => respuestasUsuario[index] !== pregunta.respuesta
   );
 
+  const preguntasIncorrectas = preguntas.length - respuestasCorrectas;
+
   const nivelResultado =
     porcentajeNota >= 90
       ? "Excelente"
       : porcentajeNota >= 70
       ? "Buen nivel"
       : porcentajeNota >= 50
-      ? "Vas bien, pero necesitas practicar más"
-      : "Necesitas repasar el contenido";
+      ? "Nivel medio"
+      : "Necesitas repasar";
 
   const descripcionResultado =
     porcentajeNota >= 90
-      ? "Dominas muy bien este contenido. Revisa los pequeños fallos antes del examen."
+      ? `Has acertado ${respuestasCorrectas} de ${
+          preguntas.length
+        } preguntas. Dominas muy bien este contenido y estás cerca de un nivel de examen muy sólido. Aun así, revisa las ${preguntasIncorrectas} pregunta${
+          preguntasIncorrectas === 1 ? "" : "s"
+        } fallada${
+          preguntasIncorrectas === 1 ? "" : "s"
+        } para cerrar pequeños huecos antes del examen.`
       : porcentajeNota >= 70
-      ? "Tienes una buena base. Repite las preguntas falladas para reforzar los puntos débiles."
+      ? `Has acertado ${respuestasCorrectas} de ${preguntas.length} preguntas. Tienes una buena base y entiendes la mayoría del tema, pero todavía hay conceptos concretos que conviene reforzar. Repite las preguntas falladas y revisa sus explicaciones antes de generar un nuevo simulacro.`
       : porcentajeNota >= 50
-      ? "Has entendido parte del contenido, pero conviene repasar y repetir el simulacro."
-      : "Todavía hay bastante margen de mejora. Empieza revisando el resumen y repite las preguntas falladas.";
+      ? `Has acertado ${respuestasCorrectas} de ${preguntas.length} preguntas. Hay partes del contenido que ya controlas, pero todavía hay varios conceptos importantes que necesitas consolidar. Te conviene repasar el resumen, revisar cada fallo y repetir el simulacro después.`
+      : `Has acertado ${respuestasCorrectas} de ${preguntas.length} preguntas. Todavía necesitas repasar el tema con más calma antes de enfrentarte a un examen real. Empieza por las preguntas falladas, lee las explicaciones y vuelve a generar otro simulacro cuando hayas repasado.`;
 
   return (
     <main className="min-h-screen bg-gradient-to-br from-slate-950 via-blue-950 to-slate-900 text-white">
@@ -538,7 +548,7 @@ ${descripcionResultado}
                   onClick={resetear}
                   className="rounded-2xl border border-white/20 bg-white/10 px-7 py-4 font-bold text-white backdrop-blur transition hover:bg-white/20"
                 >
-                  Nuevo simulacro
+                  Nuevo PDF
                 </button>
               )}
             </div>
@@ -781,7 +791,7 @@ ${descripcionResultado}
             <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-emerald-300 border-t-transparent" />
             <p className="text-xl font-bold">Creando tu simulacro...</p>
             <p className="mt-2 text-slate-300">
-              Generando resumen y preguntas.
+              Generando resumen y preguntas con IA.
             </p>
           </section>
         )}
@@ -858,7 +868,9 @@ ${descripcionResultado}
                         onClick={() => {
                           setModo("examen");
                           setExamenCorregido(false);
-                          setRespuestasUsuario(Array(preguntas.length).fill(""));
+                          setRespuestasUsuario(
+                            Array(preguntas.length).fill("")
+                          );
                         }}
                         className={`rounded-xl px-4 py-2 text-sm font-bold transition ${
                           modo === "examen"
@@ -940,7 +952,7 @@ ${descripcionResultado}
                           <div className="rounded-2xl bg-white/10 p-4">
                             <p className="text-sm text-slate-300">Falladas</p>
                             <p className="mt-1 text-3xl font-black">
-                              {preguntas.length - respuestasCorrectas}
+                              {preguntasIncorrectas}
                             </p>
                           </div>
                         </div>
@@ -1124,20 +1136,42 @@ ${descripcionResultado}
 
                 {modo === "examen" && (
                   <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-                    <button
-                      onClick={corregirExamen}
-                      disabled={examenCorregido}
-                      className="flex-1 rounded-2xl bg-emerald-500 px-6 py-4 font-black text-white transition hover:bg-emerald-400 disabled:bg-gray-500"
-                    >
-                      Corregir examen
-                    </button>
+                    {!examenCorregido ? (
+                      <>
+                        <button
+                          onClick={corregirExamen}
+                          className="flex-1 rounded-2xl bg-emerald-500 px-6 py-4 font-black text-white transition hover:bg-emerald-400"
+                        >
+                          Corregir examen
+                        </button>
 
-                    <button
-                      onClick={repetirSimulacroCompleto}
-                      className="flex-1 rounded-2xl border border-white/20 bg-white/10 px-6 py-4 font-black text-white transition hover:bg-white/20"
-                    >
-                      Repetir simulacro completo
-                    </button>
+                        <button
+                          onClick={repetirSimulacroCompleto}
+                          className="flex-1 rounded-2xl border border-white/20 bg-white/10 px-6 py-4 font-black text-white transition hover:bg-white/20"
+                        >
+                          Repetir simulacro completo
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          onClick={generarContenido}
+                          disabled={generando}
+                          className="flex-1 rounded-2xl bg-blue-500 px-6 py-4 font-black text-white transition hover:bg-blue-400 disabled:cursor-not-allowed disabled:bg-gray-500"
+                        >
+                          {generando
+                            ? "Generando nuevo simulacro..."
+                            : "Nuevo simulacro con otras preguntas"}
+                        </button>
+
+                        <button
+                          onClick={repetirSimulacroCompleto}
+                          className="flex-1 rounded-2xl border border-white/20 bg-white/10 px-6 py-4 font-black text-white transition hover:bg-white/20"
+                        >
+                          Repetir mismas preguntas
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </section>
