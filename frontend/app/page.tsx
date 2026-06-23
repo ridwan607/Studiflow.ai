@@ -24,6 +24,10 @@ type HistorialSimulacro = {
   fecha: string;
 };
 
+const MAX_FILE_SIZE_MB = 25;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+const MAX_TEXT_LENGTH = 120000;
+
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const panelDocumentoRef = useRef<HTMLDivElement | null>(null);
@@ -140,6 +144,58 @@ export default function Home() {
     }, 100);
   };
 
+  const extraerTextoPDFEnCliente = async (archivo: File) => {
+    const pdfjs = await import("pdfjs-dist");
+
+    pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+
+    const buffer = await archivo.arrayBuffer();
+
+    const pdf = await pdfjs.getDocument({
+      data: new Uint8Array(buffer),
+      useSystemFonts: true,
+    } as any).promise;
+
+    const textosPorPagina: string[] = [];
+
+    for (let numeroPagina = 1; numeroPagina <= pdf.numPages; numeroPagina++) {
+      const pagina = await pdf.getPage(numeroPagina);
+      const contenido = await pagina.getTextContent();
+
+      const textoPagina = contenido.items
+        .map((item: any) => {
+          if ("str" in item && typeof item.str === "string") {
+            return item.str;
+          }
+
+          return "";
+        })
+        .join(" ");
+
+      textosPorPagina.push(textoPagina);
+
+      pagina.cleanup();
+    }
+
+    const textoLimpio = textosPorPagina
+      .join(" ")
+      .replace(/--\s*\d+\s*of\s*\d+\s*--/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const textoRecortado = textoLimpio.slice(0, MAX_TEXT_LENGTH);
+
+    await (pdf as any).destroy?.();
+
+    return {
+      paginas: pdf.numPages,
+      caracteres: textoLimpio.length,
+      caracteresUsados: textoRecortado.length,
+      texto: textoRecortado,
+      textoRecortado: textoLimpio.length > MAX_TEXT_LENGTH,
+    };
+  };
+
   const seleccionarPDF = async (
     event: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -154,31 +210,55 @@ export default function Home() {
 
     bajarAlPanelDocumento();
 
-    const formData = new FormData();
-    formData.append("pdf", archivo);
-
     try {
-      const respuesta = await fetch("/api/extract", {
-        method: "POST",
-        body: formData,
-      });
-
-      const datos = await respuesta.json();
-
-      if (!respuesta.ok) {
-        setMensaje(datos.error || "Error procesando PDF");
+      if (archivo.type !== "application/pdf") {
+        setMensaje("El archivo debe ser un PDF.");
         return;
       }
 
-      setMensaje(datos.mensaje);
+      if (!archivo.name.toLowerCase().endsWith(".pdf")) {
+        setMensaje("El archivo debe tener extensión .pdf.");
+        return;
+      }
+
+      if (archivo.size > MAX_FILE_SIZE_BYTES) {
+        setMensaje(
+          `El PDF es demasiado grande. El tamaño máximo permitido es ${MAX_FILE_SIZE_MB} MB.`
+        );
+        return;
+      }
+
+      const datos = await extraerTextoPDFEnCliente(archivo);
+
+      if (datos.caracteres < 500) {
+        setMensaje(
+          "PDF procesado, pero no se ha encontrado texto suficiente. Prueba con un PDF donde el texto se pueda seleccionar."
+        );
+        setPaginas(datos.paginas);
+        setCaracteres(datos.caracteres);
+        setTexto(datos.texto);
+        return;
+      }
+
+      setMensaje(
+        datos.textoRecortado
+          ? `PDF procesado correctamente. El documento es largo, así que se usarán los primeros ${MAX_TEXT_LENGTH.toLocaleString(
+              "es-ES"
+            )} caracteres para generar preguntas repartidas por bloques.`
+          : "PDF procesado correctamente."
+      );
+
       setPaginas(datos.paginas);
       setCaracteres(datos.caracteres);
       setTexto(datos.texto);
 
       bajarAlPanelDocumento();
     } catch (error) {
-      console.error(error);
-      setMensaje("Ha ocurrido un error procesando el PDF.");
+      console.error("ERROR EXTRAYENDO PDF EN CLIENTE:", error);
+
+      setMensaje(
+        "No se ha podido procesar este PDF. Prueba con otro PDF con texto seleccionable."
+      );
     } finally {
       setProcesandoPDF(false);
     }
@@ -580,10 +660,9 @@ ${descripcionResultado}
             <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 text-sm leading-6 text-slate-300">
               <p className="font-bold text-white">Privacidad</p>
               <p className="mt-2">
-                Tus documentos se procesan temporalmente para crear el
-                simulacro. En esta versión no guardamos tus PDFs ni tus apuntes
-                en una base de datos. El historial se guarda solo en tu
-                navegador.
+                Tus documentos se procesan en tu navegador para extraer el
+                texto. En esta versión no guardamos tus PDFs ni tus apuntes en
+                una base de datos. El historial se guarda solo en tu navegador.
               </p>
             </div>
           </div>
