@@ -1,14 +1,28 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+type TipoPregunta = "test" | "verdadero_falso" | "mixto";
 
 type Pregunta = {
+  tipo: Exclude<TipoPregunta, "mixto">;
   pregunta: string;
   opciones: string[];
   respuesta: string;
+  explicacion: string;
 };
 
 type Modo = "estudio" | "examen";
+
+type HistorialSimulacro = {
+  id: string;
+  archivo: string;
+  tipo: string;
+  preguntas: number;
+  correctas: number;
+  porcentaje: number;
+  fecha: string;
+};
 
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -30,12 +44,51 @@ export default function Home() {
   const [procesandoPDF, setProcesandoPDF] = useState(false);
   const [generando, setGenerando] = useState(false);
   const [cantidadPreguntas, setCantidadPreguntas] = useState(10);
+  const [tipoPregunta, setTipoPregunta] = useState<TipoPregunta>("test");
 
   const [modo, setModo] = useState<Modo>("examen");
   const [respuestasUsuario, setRespuestasUsuario] = useState<string[]>([]);
   const [examenCorregido, setExamenCorregido] = useState(false);
 
   const [copiado, setCopiado] = useState(false);
+  const [resultadoCopiado, setResultadoCopiado] = useState(false);
+  const [historial, setHistorial] = useState<HistorialSimulacro[]>([]);
+
+  useEffect(() => {
+    const historialGuardado = localStorage.getItem("studyflow-historial");
+
+    if (historialGuardado) {
+      try {
+        setHistorial(JSON.parse(historialGuardado));
+      } catch {
+        localStorage.removeItem("studyflow-historial");
+      }
+    }
+  }, []);
+
+  const obtenerTituloSimulacro = () => {
+    if (tipoPregunta === "verdadero_falso") {
+      return "Simulacro Verdadero / Falso";
+    }
+
+    if (tipoPregunta === "mixto") {
+      return "Simulacro mixto";
+    }
+
+    return "Simulacro tipo test";
+  };
+
+  const obtenerTituloDescarga = () => {
+    if (tipoPregunta === "verdadero_falso") {
+      return "SIMULACRO VERDADERO / FALSO";
+    }
+
+    if (tipoPregunta === "mixto") {
+      return "SIMULACRO MIXTO";
+    }
+
+    return "SIMULACRO TIPO TEST";
+  };
 
   const resetear = () => {
     setNombrePDF("");
@@ -48,10 +101,12 @@ export default function Home() {
     setPreguntas([]);
     setPalabrasClave([]);
     setCantidadPreguntas(10);
+    setTipoPregunta("test");
     setModo("examen");
     setRespuestasUsuario([]);
     setExamenCorregido(false);
     setCopiado(false);
+    setResultadoCopiado(false);
 
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
@@ -140,6 +195,7 @@ export default function Home() {
     setRespuestasUsuario([]);
     setExamenCorregido(false);
     setCopiado(false);
+    setResultadoCopiado(false);
     setModo("examen");
 
     try {
@@ -151,6 +207,7 @@ export default function Home() {
         body: JSON.stringify({
           texto,
           cantidadPreguntas,
+          tipoPregunta,
         }),
       });
 
@@ -183,6 +240,29 @@ export default function Home() {
     setRespuestasUsuario(nuevasRespuestas);
   };
 
+  const guardarEnHistorial = (correctas: number, porcentaje: number) => {
+    const nuevoResultado: HistorialSimulacro = {
+      id:
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : String(Date.now()),
+      archivo: nombrePDF || "Documento sin nombre",
+      tipo: obtenerTituloSimulacro(),
+      preguntas: preguntas.length,
+      correctas,
+      porcentaje,
+      fecha: new Date().toLocaleString("es-ES"),
+    };
+
+    const nuevoHistorial = [nuevoResultado, ...historial].slice(0, 5);
+
+    setHistorial(nuevoHistorial);
+    localStorage.setItem(
+      "studyflow-historial",
+      JSON.stringify(nuevoHistorial)
+    );
+  };
+
   const corregirExamen = () => {
     const faltan = preguntas.length - respuestasContestadas;
 
@@ -196,7 +276,17 @@ export default function Home() {
       if (!confirmar) return;
     }
 
+    const correctas = preguntas.filter(
+      (pregunta, index) => respuestasUsuario[index] === pregunta.respuesta
+    ).length;
+
+    const porcentaje =
+      preguntas.length > 0
+        ? Math.round((correctas / preguntas.length) * 100)
+        : 0;
+
     setExamenCorregido(true);
+    guardarEnHistorial(correctas, porcentaje);
     subirANota();
   };
 
@@ -239,7 +329,7 @@ RESUMEN
 ${resumen}
 
 ========================
-SIMULACRO TIPO TEST
+${obtenerTituloDescarga()}
 ========================
 
 ${preguntas
@@ -249,7 +339,7 @@ ${preguntas
       .join("\n");
 
     const solucion = conSoluciones
-      ? `\nRespuesta correcta: ${pregunta.respuesta}\n`
+      ? `\nRespuesta correcta: ${pregunta.respuesta}\nExplicación: ${pregunta.explicacion}\n`
       : "";
 
     return `
@@ -316,17 +406,44 @@ ${
     }
   };
 
+  const copiarResultado = async () => {
+    if (!examenCorregido) return;
+
+    const contenido = `
+Resultado StudyFlow AI
+
+Archivo: ${nombrePDF}
+Tipo: ${obtenerTituloSimulacro()}
+
+Nota: ${respuestasCorrectas}/${preguntas.length}
+Acierto: ${porcentajeNota}%
+Falladas: ${preguntas.length - respuestasCorrectas}
+
+Nivel: ${nivelResultado}
+${descripcionResultado}
+`;
+
+    try {
+      await navigator.clipboard.writeText(contenido.trim());
+      setResultadoCopiado(true);
+
+      setTimeout(() => {
+        setResultadoCopiado(false);
+      }, 2000);
+    } catch (error) {
+      console.error(error);
+      setMensaje("No se ha podido copiar el resultado.");
+    }
+  };
+
+  const borrarHistorial = () => {
+    setHistorial([]);
+    localStorage.removeItem("studyflow-historial");
+  };
+
   const respuestasCorrectas = preguntas.filter(
     (pregunta, index) => respuestasUsuario[index] === pregunta.respuesta
   ).length;
-
-  const preguntasFalladas = preguntas
-    .map((pregunta, index) => ({
-      pregunta,
-      index,
-      respuestaUsuario: respuestasUsuario[index],
-    }))
-    .filter((item) => item.respuestaUsuario !== item.pregunta.respuesta);
 
   const respuestasContestadas = respuestasUsuario.filter(Boolean).length;
   const pdfValido = caracteres > 500;
@@ -341,6 +458,10 @@ ${
     preguntas.length > 0
       ? Math.round((respuestasCorrectas / preguntas.length) * 100)
       : 0;
+
+  const preguntasFalladas = preguntas.filter(
+    (pregunta, index) => respuestasUsuario[index] !== pregunta.respuesta
+  );
 
   const nivelResultado =
     porcentajeNota >= 90
@@ -393,9 +514,9 @@ ${
             </h1>
 
             <p className="mb-8 max-w-xl text-lg leading-8 text-slate-300">
-              Sube un PDF, genera preguntas tipo test y practica con una
-              experiencia de examen real. Corrige tus respuestas, revisa tus
-              fallos y repite las preguntas que necesitas reforzar.
+              Sube un PDF, genera preguntas tipo test, verdadero/falso o un
+              simulacro mixto. Corrige tus respuestas, revisa tus fallos y
+              repite las preguntas que necesitas reforzar.
             </p>
 
             <div className="flex flex-col gap-4 sm:flex-row">
@@ -433,10 +554,8 @@ ${
 
               <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
                 <p className="text-2xl">02</p>
-                <p className="mt-2 font-semibold text-white">
-                  Genera preguntas
-                </p>
-                <p className="mt-1">Crea un test adaptado al documento.</p>
+                <p className="mt-2 font-semibold text-white">Elige formato</p>
+                <p className="mt-1">Test, verdadero/falso o mixto.</p>
               </div>
 
               <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
@@ -446,6 +565,16 @@ ${
                 </p>
                 <p className="mt-1">Corrige y repite tus fallos.</p>
               </div>
+            </div>
+
+            <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 text-sm leading-6 text-slate-300">
+              <p className="font-bold text-white">Privacidad</p>
+              <p className="mt-2">
+                Tus documentos se procesan temporalmente para crear el
+                simulacro. En esta versión no guardamos tus PDFs ni tus apuntes
+                en una base de datos. El historial se guarda solo en tu
+                navegador.
+              </p>
             </div>
           </div>
 
@@ -465,7 +594,7 @@ ${
                 <p className="text-6xl">📄</p>
                 <p className="mt-4 text-xl font-bold">Sube tu documento</p>
                 <p className="mt-2 text-slate-400">
-                  Selecciona un PDF para generar un simulacro tipo test.
+                  Selecciona un PDF para generar un simulacro.
                 </p>
               </div>
             )}
@@ -507,7 +636,7 @@ ${
                 )}
 
                 {pdfValido && (
-                  <div className="space-y-4">
+                  <div className="space-y-5">
                     <div>
                       <p className="mb-3 text-sm font-semibold text-slate-300">
                         Número de preguntas
@@ -527,6 +656,47 @@ ${
                             {numero}
                           </button>
                         ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="mb-3 text-sm font-semibold text-slate-300">
+                        Tipo de simulacro
+                      </p>
+
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        <button
+                          onClick={() => setTipoPregunta("test")}
+                          className={`rounded-xl px-4 py-3 text-sm font-bold transition ${
+                            tipoPregunta === "test"
+                              ? "bg-blue-500 text-white shadow-lg shadow-blue-500/20"
+                              : "bg-white/10 text-slate-200 hover:bg-white/20"
+                          }`}
+                        >
+                          Tipo test
+                        </button>
+
+                        <button
+                          onClick={() => setTipoPregunta("verdadero_falso")}
+                          className={`rounded-xl px-4 py-3 text-sm font-bold transition ${
+                            tipoPregunta === "verdadero_falso"
+                              ? "bg-blue-500 text-white shadow-lg shadow-blue-500/20"
+                              : "bg-white/10 text-slate-200 hover:bg-white/20"
+                          }`}
+                        >
+                          Verdadero / Falso
+                        </button>
+
+                        <button
+                          onClick={() => setTipoPregunta("mixto")}
+                          className={`rounded-xl px-4 py-3 text-sm font-bold transition ${
+                            tipoPregunta === "mixto"
+                              ? "bg-blue-500 text-white shadow-lg shadow-blue-500/20"
+                              : "bg-white/10 text-slate-200 hover:bg-white/20"
+                          }`}
+                        >
+                          Mixto
+                        </button>
                       </div>
                     </div>
 
@@ -553,12 +723,65 @@ ${
           </div>
         </div>
 
+        {historial.length > 0 && (
+          <section className="mt-10 rounded-3xl border border-white/10 bg-white/10 p-8 backdrop-blur">
+            <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div>
+                <h2 className="text-2xl font-black">Últimos simulacros</h2>
+                <p className="mt-1 text-sm text-slate-300">
+                  Historial guardado solo en este navegador.
+                </p>
+              </div>
+
+              <button
+                onClick={borrarHistorial}
+                className="rounded-2xl border border-white/20 bg-white/10 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/20"
+              >
+                Borrar historial
+              </button>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              {historial.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-white/10 bg-slate-950/40 p-5"
+                >
+                  <p className="break-words font-bold">{item.archivo}</p>
+                  <p className="mt-1 text-sm text-slate-400">{item.fecha}</p>
+
+                  <div className="mt-4 grid grid-cols-3 gap-3 text-sm">
+                    <div>
+                      <p className="text-slate-400">Tipo</p>
+                      <p className="font-semibold text-white">{item.tipo}</p>
+                    </div>
+
+                    <div>
+                      <p className="text-slate-400">Nota</p>
+                      <p className="font-semibold text-white">
+                        {item.correctas}/{item.preguntas}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p className="text-slate-400">Acierto</p>
+                      <p className="font-semibold text-white">
+                        {item.porcentaje}%
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         {generando && (
           <section className="mt-10 rounded-3xl border border-white/10 bg-white/10 p-8 text-center backdrop-blur">
             <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-emerald-300 border-t-transparent" />
             <p className="text-xl font-bold">Creando tu simulacro...</p>
             <p className="mt-2 text-slate-300">
-              Generando resumen y preguntas tipo test.
+              Generando resumen y preguntas.
             </p>
           </section>
         )}
@@ -606,10 +829,12 @@ ${
               <section className="mb-16 mt-8 rounded-3xl border border-white/10 bg-white/10 p-8 backdrop-blur">
                 <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-center">
                   <div>
-                    <h2 className="text-2xl font-black">Simulacro tipo test</h2>
+                    <h2 className="text-2xl font-black">
+                      {obtenerTituloSimulacro()}
+                    </h2>
                     <p className="mt-1 text-sm text-slate-300">
                       Responde las preguntas, corrige el examen y revisa tus
-                      fallos para reforzar el aprendizaje.
+                      fallos debajo de cada pregunta.
                     </p>
                   </div>
 
@@ -729,134 +954,172 @@ ${
                           </p>
                         </div>
 
-                        {preguntasFalladas.length > 0 && (
-                          <div className="mt-5 rounded-2xl border border-red-400/20 bg-red-400/10 p-5">
-                            <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-                              <div>
-                                <p className="text-lg font-black text-red-100">
-                                  Revisión de fallos
-                                </p>
-                                <p className="mt-1 text-sm text-red-100/80">
-                                  Estas son las preguntas que conviene repasar.
-                                </p>
-                              </div>
+                        <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+                          <button
+                            onClick={copiarResultado}
+                            className="rounded-xl bg-blue-500 px-4 py-3 text-sm font-bold text-white transition hover:bg-blue-400"
+                          >
+                            {resultadoCopiado
+                              ? "Resultado copiado"
+                              : "Copiar resultado"}
+                          </button>
 
-                              <button
-                                onClick={repetirFalladas}
-                                className="rounded-xl bg-red-500 px-4 py-3 text-sm font-bold text-white transition hover:bg-red-400"
-                              >
-                                Repetir falladas
-                              </button>
-                            </div>
-
-                            <div className="space-y-4">
-                              {preguntasFalladas.map((item) => (
-                                <div
-                                  key={item.index}
-                                  className="rounded-xl border border-white/10 bg-slate-950/40 p-4"
-                                >
-                                  <p className="font-bold text-white">
-                                    Pregunta {item.index + 1}:{" "}
-                                    {item.pregunta.pregunta}
-                                  </p>
-
-                                  <p className="mt-3 text-sm text-red-100">
-                                    Tu respuesta:{" "}
-                                    {item.respuestaUsuario ||
-                                      "Sin responder"}
-                                  </p>
-
-                                  <p className="mt-2 text-sm text-emerald-100">
-                                    Respuesta correcta:{" "}
-                                    {item.pregunta.respuesta}
-                                  </p>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                          {preguntasFalladas.length > 0 && (
+                            <button
+                              onClick={repetirFalladas}
+                              className="rounded-xl bg-red-500 px-4 py-3 text-sm font-bold text-white transition hover:bg-red-400"
+                            >
+                              Repetir preguntas falladas
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
                 )}
 
                 <div className="space-y-5">
-                  {preguntas.map((pregunta, index) => (
-                    <div
-                      key={index}
-                      className="rounded-2xl border border-white/10 bg-slate-950/40 p-5"
-                    >
-                      <h3 className="mb-4 font-bold">
-                        {index + 1}. {pregunta.pregunta}
-                      </h3>
+                  {preguntas.map((pregunta, index) => {
+                    const respuestaUsuario = respuestasUsuario[index];
+                    const sinResponder = !respuestaUsuario;
+                    const esCorrecta =
+                      respuestaUsuario === pregunta.respuesta;
 
-                      <ul className="space-y-2">
-                        {pregunta.opciones.map((opcion, i) => {
-                          const seleccionada =
-                            respuestasUsuario[index] === opcion;
-                          const esCorrecta = opcion === pregunta.respuesta;
+                    return (
+                      <div
+                        key={index}
+                        className="rounded-2xl border border-white/10 bg-slate-950/40 p-5"
+                      >
+                        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                          <h3 className="font-bold">
+                            {index + 1}. {pregunta.pregunta}
+                          </h3>
 
-                          let estilos =
-                            "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10";
+                          <span className="w-fit rounded-full border border-white/10 bg-white/10 px-3 py-1 text-xs font-bold text-slate-200">
+                            {pregunta.tipo === "verdadero_falso"
+                              ? "Verdadero / Falso"
+                              : "Tipo test"}
+                          </span>
+                        </div>
 
-                          if (modo === "examen" && seleccionada) {
-                            estilos =
-                              "border-blue-400/40 bg-blue-500/20 text-blue-100";
-                          }
+                        <ul className="space-y-2">
+                          {pregunta.opciones.map((opcion, i) => {
+                            const seleccionada =
+                              respuestasUsuario[index] === opcion;
+                            const opcionCorrecta =
+                              opcion === pregunta.respuesta;
 
-                          if (
-                            modo === "examen" &&
-                            examenCorregido &&
-                            esCorrecta
-                          ) {
-                            estilos =
-                              "border-emerald-400/40 bg-emerald-500/20 text-emerald-100";
-                          }
+                            let estilos =
+                              "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10";
 
-                          if (
-                            modo === "examen" &&
-                            examenCorregido &&
-                            seleccionada &&
-                            !esCorrecta
-                          ) {
-                            estilos =
-                              "border-red-400/40 bg-red-500/20 text-red-100";
-                          }
+                            if (modo === "examen" && seleccionada) {
+                              estilos =
+                                "border-blue-400/40 bg-blue-500/20 text-blue-100";
+                            }
 
-                          if (modo === "estudio" && esCorrecta) {
-                            estilos =
-                              "border-emerald-400/40 bg-emerald-500/20 text-emerald-100";
-                          }
+                            if (
+                              modo === "examen" &&
+                              examenCorregido &&
+                              opcionCorrecta
+                            ) {
+                              estilos =
+                                "border-emerald-400/40 bg-emerald-500/20 text-emerald-100";
+                            }
 
-                          return (
-                            <li key={i}>
-                              <button
-                                onClick={() =>
-                                  seleccionarRespuesta(index, opcion)
-                                }
-                                disabled={modo === "estudio" || examenCorregido}
-                                className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${estilos}`}
-                              >
-                                {String.fromCharCode(65 + i)}. {opcion}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                            if (
+                              modo === "examen" &&
+                              examenCorregido &&
+                              seleccionada &&
+                              !opcionCorrecta
+                            ) {
+                              estilos =
+                                "border-red-400/40 bg-red-500/20 text-red-100";
+                            }
 
-                      {modo === "examen" && examenCorregido && (
-                        <p className="mt-4 rounded-xl bg-emerald-400/10 px-4 py-3 text-sm font-semibold text-emerald-200">
-                          Respuesta correcta: {pregunta.respuesta}
-                        </p>
-                      )}
+                            if (modo === "estudio" && opcionCorrecta) {
+                              estilos =
+                                "border-emerald-400/40 bg-emerald-500/20 text-emerald-100";
+                            }
 
-                      {modo === "estudio" && (
-                        <p className="mt-4 rounded-xl bg-emerald-400/10 px-4 py-3 text-sm font-semibold text-emerald-200">
-                          Respuesta correcta: {pregunta.respuesta}
-                        </p>
-                      )}
-                    </div>
-                  ))}
+                            return (
+                              <li key={i}>
+                                <button
+                                  onClick={() =>
+                                    seleccionarRespuesta(index, opcion)
+                                  }
+                                  disabled={
+                                    modo === "estudio" || examenCorregido
+                                  }
+                                  className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${estilos}`}
+                                >
+                                  {String.fromCharCode(65 + i)}. {opcion}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+
+                        {modo === "examen" && examenCorregido && (
+                          <div
+                            className={`mt-4 rounded-xl border p-4 ${
+                              esCorrecta
+                                ? "border-emerald-400/30 bg-emerald-400/10"
+                                : sinResponder
+                                ? "border-yellow-400/30 bg-yellow-400/10"
+                                : "border-red-400/30 bg-red-400/10"
+                            }`}
+                          >
+                            <p
+                              className={`font-bold ${
+                                esCorrecta
+                                  ? "text-emerald-100"
+                                  : sinResponder
+                                  ? "text-yellow-100"
+                                  : "text-red-100"
+                              }`}
+                            >
+                              {esCorrecta
+                                ? "Correcta"
+                                : sinResponder
+                                ? "Sin responder"
+                                : "Incorrecta"}
+                            </p>
+
+                            <p className="mt-3 text-sm text-slate-200">
+                              Tu respuesta:{" "}
+                              <span className="font-semibold">
+                                {respuestaUsuario ||
+                                  "No seleccionaste ninguna opción"}
+                              </span>
+                            </p>
+
+                            <p className="mt-2 text-sm text-emerald-100">
+                              Respuesta correcta:{" "}
+                              <span className="font-semibold">
+                                {pregunta.respuesta}
+                              </span>
+                            </p>
+
+                            <p className="mt-3 text-sm leading-6 text-slate-300">
+                              Explicación: {pregunta.explicacion}
+                            </p>
+                          </div>
+                        )}
+
+                        {modo === "estudio" && (
+                          <div className="mt-4 rounded-xl border border-emerald-400/30 bg-emerald-400/10 p-4">
+                            <p className="text-sm font-semibold text-emerald-200">
+                              Respuesta correcta: {pregunta.respuesta}
+                            </p>
+
+                            <p className="mt-3 text-sm leading-6 text-slate-300">
+                              Explicación: {pregunta.explicacion}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {modo === "examen" && (

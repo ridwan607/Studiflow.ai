@@ -1,7 +1,11 @@
+type TipoPregunta = "test" | "verdadero_falso" | "mixto";
+
 type Pregunta = {
+  tipo: Exclude<TipoPregunta, "mixto">;
   pregunta: string;
   opciones: string[];
   respuesta: string;
+  explicacion: string;
 };
 
 const MAX_TEXT_LENGTH = 20000;
@@ -106,10 +110,59 @@ ${puntos.map((frase, index) => `${index + 1}. ${frase}.`).join("\n")}
 `;
 }
 
+function generarPreguntaTest(frase: string, keyword: string): Pregunta {
+  const respuestaCorrecta = frase.slice(0, 150);
+
+  const opciones = mezclarArray([
+    respuestaCorrecta,
+    "Es un concepto que no aparece relacionado con el contenido del documento",
+    "Se utiliza únicamente para diseño gráfico y edición multimedia",
+    "Hace referencia exclusivamente a redes sociales y marketing digital",
+  ]);
+
+  return {
+    tipo: "test",
+    pregunta: `Según el documento, ¿qué afirmación relacionada con "${keyword}" es correcta?`,
+    opciones,
+    respuesta: respuestaCorrecta,
+    explicacion:
+      "Esta pregunta se basa en una frase extraída del documento. La respuesta correcta es la opción que recoge la afirmación más relacionada con el contenido original.",
+  };
+}
+
+function generarPreguntaVerdaderoFalso(
+  frase: string,
+  keyword: string,
+  index: number
+): Pregunta {
+  const esVerdadera = index % 2 === 0;
+
+  if (esVerdadera) {
+    return {
+      tipo: "verdadero_falso",
+      pregunta: `Verdadero o falso: ${frase.slice(0, 180)}.`,
+      opciones: ["Verdadero", "Falso"],
+      respuesta: "Verdadero",
+      explicacion:
+        "La afirmación se ha construido a partir de una frase del documento, por eso se considera verdadera.",
+    };
+  }
+
+  return {
+    tipo: "verdadero_falso",
+    pregunta: `Verdadero o falso: El concepto "${keyword}" no está relacionado con el contenido principal del documento.`,
+    opciones: ["Verdadero", "Falso"],
+    respuesta: "Falso",
+    explicacion:
+      "La afirmación es falsa porque el concepto aparece entre los elementos relevantes detectados en el documento.",
+  };
+}
+
 function generarPreguntas(
   frases: string[],
   palabrasClave: string[],
-  cantidad: number
+  cantidad: number,
+  tipoPregunta: TipoPregunta
 ): Pregunta[] {
   const preguntas: Pregunta[] = [];
 
@@ -118,20 +171,23 @@ function generarPreguntas(
     const keyword =
       palabrasClave[i % palabrasClave.length] || "concepto principal";
 
-    const respuestaCorrecta = frase.slice(0, 150);
+    if (tipoPregunta === "test") {
+      preguntas.push(generarPreguntaTest(frase, keyword));
+      continue;
+    }
 
-    const opciones = mezclarArray([
-      respuestaCorrecta,
-      "Es un concepto que no aparece relacionado con el contenido del documento",
-      "Se utiliza únicamente para diseño gráfico y edición multimedia",
-      "Hace referencia exclusivamente a redes sociales y marketing digital",
-    ]);
+    if (tipoPregunta === "verdadero_falso") {
+      preguntas.push(generarPreguntaVerdaderoFalso(frase, keyword, i));
+      continue;
+    }
 
-    preguntas.push({
-      pregunta: `Según el documento, ¿qué afirmación relacionada con "${keyword}" es correcta?`,
-      opciones,
-      respuesta: respuestaCorrecta,
-    });
+    if (tipoPregunta === "mixto") {
+      if (i % 2 === 0) {
+        preguntas.push(generarPreguntaTest(frase, keyword));
+      } else {
+        preguntas.push(generarPreguntaVerdaderoFalso(frase, keyword, i));
+      }
+    }
   }
 
   return preguntas;
@@ -143,6 +199,14 @@ export async function POST(request: Request) {
 
     const texto = body.texto;
     const cantidadPreguntas = Number(body.cantidadPreguntas) || 10;
+    const tipoPreguntaBody = body.tipoPregunta;
+
+    const tipoPregunta: TipoPregunta =
+      tipoPreguntaBody === "verdadero_falso" ||
+      tipoPreguntaBody === "mixto" ||
+      tipoPreguntaBody === "test"
+        ? tipoPreguntaBody
+        : "test";
 
     const cantidadValida = [10, 20, 25, 30, 50].includes(cantidadPreguntas)
       ? cantidadPreguntas
@@ -168,7 +232,12 @@ export async function POST(request: Request) {
 
     return Response.json({
       resumen: generarResumen(frases, palabrasClave),
-      preguntas: generarPreguntas(frases, palabrasClave, cantidadValida),
+      preguntas: generarPreguntas(
+        frases,
+        palabrasClave,
+        cantidadValida,
+        tipoPregunta
+      ),
       palabrasClave,
     });
   } catch (error) {
