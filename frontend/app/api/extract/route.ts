@@ -8,9 +8,7 @@ const MAX_TEXT_LENGTH = 120000;
 async function prepararPdfParse() {
   const geometry = await import("geometry-interfaces");
 
-  const globalConDomMatrix = globalThis as typeof globalThis & {
-    DOMMatrix?: typeof geometry.DOMMatrix;
-  };
+  const globalConDomMatrix = globalThis as any;
 
   if (!globalConDomMatrix.DOMMatrix) {
     globalConDomMatrix.DOMMatrix = geometry.DOMMatrix;
