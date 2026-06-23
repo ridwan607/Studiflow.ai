@@ -1,15 +1,29 @@
-import { PDFParse } from "pdf-parse";
-
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 const MAX_FILE_SIZE_MB = 25;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
-
-// Antes eran 20.000. Lo subimos para permitir PDFs largos.
 const MAX_TEXT_LENGTH = 120000;
 
+async function prepararPdfParse() {
+  const geometry = await import("geometry-interfaces");
+
+  const globalConDomMatrix = globalThis as typeof globalThis & {
+    DOMMatrix?: typeof geometry.DOMMatrix;
+  };
+
+  if (!globalConDomMatrix.DOMMatrix) {
+    globalConDomMatrix.DOMMatrix = geometry.DOMMatrix;
+  }
+
+  return await import("pdf-parse");
+}
+
 export async function POST(request: Request) {
-  let parser: PDFParse | null = null;
+  let parser: {
+    getText: () => Promise<{ text: string; total?: number }>;
+    destroy: () => Promise<void>;
+  } | null = null;
 
   try {
     const formData = await request.formData();
@@ -44,6 +58,8 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const { PDFParse } = await prepararPdfParse();
 
     const buffer = Buffer.from(await archivo.arrayBuffer());
 
@@ -93,7 +109,7 @@ export async function POST(request: Request) {
         error:
           error instanceof Error
             ? error.message
-            : "Error desconocido procesando PDF.",
+            : "No se ha podido procesar este PDF. Prueba con otro PDF con texto seleccionable.",
       },
       { status: 500 }
     );
