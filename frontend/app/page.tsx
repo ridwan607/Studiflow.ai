@@ -1407,7 +1407,6 @@ export default function Home() {
       messageInfo: "border-blue-400/20 bg-blue-400/10 text-blue-100",
       messageError: "border-red-400/20 bg-red-400/10 text-red-100",
     },
-
     grayLight: {
       main: "min-h-screen bg-gray-100 text-gray-950",
       headerBorder: "border-gray-300",
@@ -1509,6 +1508,12 @@ export default function Home() {
       messageInfo: "border-amber-200 bg-amber-50 text-amber-900",
       messageError: "border-red-200 bg-red-50 text-red-900",
     },
+
+    input:
+      "w-full rounded-2xl border border-white/10 bg-[#0B1433]/80 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-200/40 focus:border-blue-300 disabled:opacity-70",
+
+    warningBox:
+      "mt-4 rounded-2xl border border-amber-300/30 bg-amber-300/10 p-3 text-sm leading-6 text-amber-100",
     studyflowClean: {
       main: "min-h-screen bg-[#F8FAFC] text-[#020617]",
 
