@@ -24,7 +24,7 @@ type HistorialSimulacro = {
   fecha: string;
 };
 
-const MAX_FILE_SIZE_MB = 25;
+const MAX_FILE_SIZE_MB = 40;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 const MAX_TEXT_LENGTH = 120000;
 
