@@ -14,8 +14,42 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "StudyFlow AI",
-  description: "Genera simulacros de examen a partir de tus apuntes.",
+  metadataBase: new URL("https://studiflow-ai.vercel.app"),
+  title: "StudyFlow AI - Simulacros de examen con tus apuntes",
+  description:
+    "Sube tus apuntes en PDF y genera simulacros de examen con preguntas tipo test, verdadero/falso, mixtas y redactadas corregidas con IA.",
+  keywords: [
+    "simulacros de examen",
+    "generar test desde PDF",
+    "preguntas de examen con IA",
+    "estudiar con apuntes",
+    "test automático",
+    "preguntas tipo test",
+    "corregir respuestas redactadas",
+    "IA para estudiar",
+  ],
+  openGraph: {
+    title: "StudyFlow AI - Simulacros de examen con tus apuntes",
+    description:
+      "Convierte tus apuntes en PDF en simulacros de examen corregidos con IA.",
+    url: "https://studiflow-ai.vercel.app/",
+    siteName: "StudyFlow AI",
+    type: "website",
+    locale: "es_ES",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "StudyFlow AI - Simulacros de examen con tus apuntes",
+    description:
+      "Sube un PDF y practica con preguntas tipo test, V/F, mixtas y redactadas.",
+  },
+  alternates: {
+    canonical: "https://studiflow-ai.vercel.app/",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
 };
 
 export default function RootLayout({
@@ -24,11 +58,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="es"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
-      <body className="min-h-full flex flex-col">
+    <html lang="es">
+      <body className={`${geistSans.variable} ${geistMono.variable}`}>
         {children}
         <Analytics />
       </body>

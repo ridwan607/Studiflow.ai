@@ -326,7 +326,7 @@ export default function Home() {
 
       if (info.texto.length < 500) {
         setError(
-          "El PDF tiene muy poco texto extraíble. Puede que sea un PDF escaneado o una imagen."
+          "El PDF tiene muy poco texto extraíble. Puede que sea un PDF escaneado o una imagen. Solo se puede leer texto, no imágenes, por lo que te recomiendo subir un PDF con el contenido escrito"
         );
         return;
       }
@@ -1392,9 +1392,9 @@ export default function Home() {
 
           <div className={theme.privacyCard}>
             <p className="font-black">Privacidad primero</p>
-            <p className="mt-2">
-              El PDF se procesa en tu navegador para extraer el texto. En esta
-              versión no guardamos tus apuntes en una base de datos.
+            <p className="mt-3">
+              No subas documentos con datos personales, médicos, bancarios o información
+              sensible. StudyFlow AI está pensado para apuntes de estudio.
             </p>
           </div>
         </header>
