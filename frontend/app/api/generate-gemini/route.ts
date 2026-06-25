@@ -519,6 +519,12 @@ function cantidadValida(tipoPregunta: TipoPregunta, cantidad: number) {
 
 export async function POST(request: Request) {
   try {
+    const origin = request.headers.get("origin") ?? "";
+    const allowed = ["https://studiflow-ai.vercel.app", "http://localhost:3000"];
+
+    if (!allowed.includes(origin)) {
+      return Response.json({ error: "No autorizado." }, { status: 403 });
+    }
     if (!process.env.GEMINI_API_KEY) {
       return Response.json(
         {

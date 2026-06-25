@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 type TipoPregunta = "test" | "verdadero_falso" | "mixto" | "desarrollo";
 type ModoCreacion = "pdf" | "tema";
@@ -43,9 +43,27 @@ type CorreccionDesarrollo = {
   respuestaIdeal: string;
 };
 
+type EntradaHistorial = {
+  id: string;
+  fecha: string;
+  tema: string;
+  tipo: TipoPregunta;
+  cantidad: number;
+  resultado: ResultadoGemini;
+  modo: ModoCreacion;
+  nivel?: NivelTema;
+  respuestas: Record<number, string>;
+  correccionesDesarrollo: Record<number, CorreccionDesarrollo>;
+  corregido: boolean;
+  nota: number | null;
+  preguntasAcertadas: number;
+  preguntasTotales: number;
+};
+
 const MAX_FILE_SIZE_MB = 50;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 const MAX_TEXT_LENGTH = 120000;
+const HISTORIAL_STORAGE_KEY = "historial";
 
 export default function Home() {
   const [modoCreacion, setModoCreacion] = useState<ModoCreacion>("pdf");
@@ -72,6 +90,52 @@ export default function Home() {
   const [corregido, setCorregido] = useState(false);
   const [error, setError] = useState("");
   const [mensaje, setMensaje] = useState("");
+
+  const [historial, setHistorial] = useState<EntradaHistorial[]>([]);
+  const [historialActivoId, setHistorialActivoId] = useState<string | null>(
+    null
+  );
+
+  const resultadoRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      const guardado = localStorage.getItem(HISTORIAL_STORAGE_KEY);
+
+      if (!guardado) return;
+
+      const historialParseado = JSON.parse(guardado) as Partial<EntradaHistorial>[];
+
+      const historialNormalizado: EntradaHistorial[] = historialParseado
+        .filter((entrada) => entrada.resultado)
+        .map((entrada, index) => ({
+          id: entrada.id ?? `${entrada.fecha ?? Date.now()}-${index}`,
+          fecha: entrada.fecha ?? new Date().toISOString(),
+          tema: entrada.tema ?? "Examen guardado",
+          tipo: entrada.tipo ?? "test",
+          cantidad: entrada.cantidad ?? entrada.resultado?.preguntas?.length ?? 0,
+          resultado: entrada.resultado as ResultadoGemini,
+          modo: entrada.modo ?? "tema",
+          nivel: entrada.nivel,
+          respuestas: entrada.respuestas ?? {},
+          correccionesDesarrollo: entrada.correccionesDesarrollo ?? {},
+          corregido: entrada.corregido ?? false,
+          nota: entrada.nota ?? null,
+          preguntasAcertadas: entrada.preguntasAcertadas ?? 0,
+          preguntasTotales:
+            entrada.preguntasTotales ?? entrada.resultado?.preguntas?.length ?? 0,
+        }));
+
+      setHistorial(historialNormalizado);
+      localStorage.setItem(
+        HISTORIAL_STORAGE_KEY,
+        JSON.stringify(historialNormalizado)
+      );
+    } catch (error) {
+      console.error("No se pudo cargar el historial:", error);
+      localStorage.removeItem(HISTORIAL_STORAGE_KEY);
+    }
+  }, []);
 
   const preguntas = resultado?.preguntas ?? [];
   const palabrasClave = resultado?.palabrasClave ?? [];
@@ -241,13 +305,186 @@ export default function Home() {
     return "Conviene volver al resumen, repasar los puntos débiles y repetir las preguntas falladas.";
   }, [notaFinal]);
 
+  const crearIdHistorial = () => {
+    if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+      return crypto.randomUUID();
+    }
+
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  };
+
+  const calcularDatosHistorial = (
+    preguntasExamen: Pregunta[],
+    respuestasExamen: Record<number, string>,
+    correccionesExamen: Record<number, CorreccionDesarrollo>,
+    examenCorregido: boolean
+  ) => {
+    const objetivas = preguntasExamen
+      .map((pregunta, index) => ({ pregunta, index }))
+      .filter(({ pregunta }) => pregunta.tipo !== "desarrollo");
+
+    const desarrollo = preguntasExamen
+      .map((pregunta, index) => ({ pregunta, index }))
+      .filter(({ pregunta }) => pregunta.tipo === "desarrollo");
+
+    const aciertosObjetivas = objetivas.filter(
+      ({ pregunta, index }) => respuestasExamen[index] === pregunta.respuesta
+    ).length;
+
+    const aciertosDesarrollo = desarrollo.filter(({ index }) => {
+      const correccion = correccionesExamen[index];
+      return correccion ? correccion.nota >= 5 : false;
+    }).length;
+
+    const puntosObjetivas = aciertosObjetivas;
+    const puntosMaximosObjetivas = objetivas.length;
+
+    const puntosDesarrollo = Object.values(correccionesExamen).reduce(
+      (total, correccion) => total + (correccion.nota / 10) * 2,
+      0
+    );
+    const puntosMaximosDesarrollo = desarrollo.length * 2;
+    const puntosMaximos = puntosMaximosObjetivas + puntosMaximosDesarrollo;
+    const nota =
+      examenCorregido && puntosMaximos > 0
+        ? Number(
+            (((puntosObjetivas + puntosDesarrollo) / puntosMaximos) * 10).toFixed(
+              1
+            )
+          )
+        : null;
+
+    return {
+      nota,
+      preguntasAcertadas: aciertosObjetivas + aciertosDesarrollo,
+      preguntasTotales: preguntasExamen.length,
+    };
+  };
+
+  const guardarHistorial = (historialActualizado: EntradaHistorial[]) => {
+    const historialLimitado = historialActualizado.slice(0, 10);
+    localStorage.setItem(HISTORIAL_STORAGE_KEY, JSON.stringify(historialLimitado));
+    setHistorial(historialLimitado);
+  };
+
+  const actualizarEntradaHistorial = ({
+    id,
+    resultadoExamen,
+    respuestasExamen,
+    correccionesExamen,
+    examenCorregido,
+  }: {
+    id: string;
+    resultadoExamen: ResultadoGemini;
+    respuestasExamen: Record<number, string>;
+    correccionesExamen: Record<number, CorreccionDesarrollo>;
+    examenCorregido: boolean;
+  }) => {
+    const datos = calcularDatosHistorial(
+      resultadoExamen.preguntas,
+      respuestasExamen,
+      correccionesExamen,
+      examenCorregido
+    );
+
+    setHistorial((historialActual) => {
+      const historialActualizado = historialActual.map((entrada) => {
+        if (entrada.id !== id) return entrada;
+
+        return {
+          ...entrada,
+          resultado: resultadoExamen,
+          respuestas: respuestasExamen,
+          correccionesDesarrollo: correccionesExamen,
+          corregido: examenCorregido,
+          nota: datos.nota,
+          preguntasAcertadas: datos.preguntasAcertadas,
+          preguntasTotales: datos.preguntasTotales,
+        };
+      });
+
+      localStorage.setItem(
+        HISTORIAL_STORAGE_KEY,
+        JSON.stringify(historialActualizado)
+      );
+
+      return historialActualizado;
+    });
+  };
+
+  const subirAResultado = () => {
+    window.setTimeout(() => {
+      resultadoRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 100);
+  };
+
   const limpiarSimulacroActual = () => {
     setResultado(null);
     setRespuestas({});
     setCorreccionesDesarrollo({});
     setCorregido(false);
+    setHistorialActivoId(null);
     setError("");
     setMensaje("");
+  };
+
+  const cerrarExamen = () => {
+    limpiarSimulacroActual();
+    setMensaje("Examen cerrado. Puedes crear o cargar otro simulacro.");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const eliminarExamenHistorial = (id: string) => {
+    setHistorial((historialActual) => {
+      const historialActualizado = historialActual.filter(
+        (entrada) => entrada.id !== id
+      );
+
+      localStorage.setItem(
+        HISTORIAL_STORAGE_KEY,
+        JSON.stringify(historialActualizado)
+      );
+
+      return historialActualizado;
+    });
+
+    if (historialActivoId === id) {
+      limpiarSimulacroActual();
+      setMensaje("Examen eliminado del historial.");
+    }
+  };
+
+  const cargarExamenHistorial = (entrada: EntradaHistorial) => {
+    setResultado(entrada.resultado);
+    setRespuestas(entrada.respuestas ?? {});
+    setCorreccionesDesarrollo(entrada.correccionesDesarrollo ?? {});
+    setCorregido(entrada.corregido ?? false);
+    setTipoPregunta(entrada.tipo);
+    setCantidadPreguntas(entrada.cantidad);
+    setModoCreacion(entrada.modo);
+    setHistorialActivoId(entrada.id);
+
+    if (entrada.modo === "tema") {
+      setTemaLibre(entrada.tema);
+      setNivelTema(entrada.nivel ?? "medio");
+    }
+
+    setError("");
+    setMensaje(
+      entrada.corregido
+        ? "Examen corregido cargado del historial."
+        : "Simulacro cargado del historial."
+    );
+
+    window.setTimeout(() => {
+      resultadoRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 100);
   };
 
   const extraerTextoPDFEnCliente = async (archivoPDF: File) => {
@@ -412,6 +649,30 @@ export default function Home() {
       }
 
       setResultado(data);
+
+      const idHistorial = crearIdHistorial();
+
+      const nuevaEntrada: EntradaHistorial = {
+        id: idHistorial,
+        fecha: new Date().toISOString(),
+        tema: modoCreacion === "tema" ? temaLibre : archivo?.name ?? "PDF",
+        tipo: tipoPregunta,
+        cantidad: data.preguntas.length,
+        resultado: data,
+        modo: modoCreacion,
+        nivel: modoCreacion === "tema" ? nivelTema : undefined,
+        respuestas: {},
+        correccionesDesarrollo: {},
+        corregido: false,
+        nota: null,
+        preguntasAcertadas: 0,
+        preguntasTotales: data.preguntas.length,
+      };
+
+      const historialActualizado = [nuevaEntrada, ...historial].slice(0, 10);
+      guardarHistorial(historialActualizado);
+      setHistorialActivoId(idHistorial);
+
       setMensaje("Simulacro generado correctamente.");
     } catch (error) {
       console.error(error);
@@ -426,10 +687,24 @@ export default function Home() {
   };
 
   const responderPregunta = (indice: number, respuesta: string) => {
-    setRespuestas((prev) => ({
-      ...prev,
-      [indice]: respuesta,
-    }));
+    setRespuestas((prev) => {
+      const nuevasRespuestas = {
+        ...prev,
+        [indice]: respuesta,
+      };
+
+      if (resultado && historialActivoId) {
+        actualizarEntradaHistorial({
+          id: historialActivoId,
+          resultadoExamen: resultado,
+          respuestasExamen: nuevasRespuestas,
+          correccionesExamen: correccionesDesarrollo,
+          examenCorregido: corregido,
+        });
+      }
+
+      return nuevasRespuestas;
+    });
   };
 
   const corregirSimulacro = async () => {
@@ -452,7 +727,19 @@ export default function Home() {
 
     if (preguntasDesarrolloConIndice.length === 0) {
       setCorregido(true);
+
+      if (resultado && historialActivoId) {
+        actualizarEntradaHistorial({
+          id: historialActivoId,
+          resultadoExamen: resultado,
+          respuestasExamen: respuestas,
+          correccionesExamen: {},
+          examenCorregido: true,
+        });
+      }
+
       setMensaje("Simulacro corregido.");
+      subirAResultado();
       return;
     }
 
@@ -492,7 +779,19 @@ export default function Home() {
 
       setCorreccionesDesarrollo(correcciones);
       setCorregido(true);
+
+      if (resultado && historialActivoId) {
+        actualizarEntradaHistorial({
+          id: historialActivoId,
+          resultadoExamen: resultado,
+          respuestasExamen: respuestas,
+          correccionesExamen: correcciones,
+          examenCorregido: true,
+        });
+      }
+
       setMensaje("Simulacro corregido.");
+      subirAResultado();
     } catch (error) {
       console.error(error);
       setError(
@@ -516,6 +815,7 @@ export default function Home() {
     setRespuestas({});
     setCorreccionesDesarrollo({});
     setCorregido(false);
+    setHistorialActivoId(null);
     setMensaje("Modo repaso: solo preguntas falladas.");
   };
 
@@ -631,60 +931,763 @@ export default function Home() {
     URL.revokeObjectURL(url);
   };
 
-  const theme = {
-    main:
-      "min-h-screen bg-[radial-gradient(circle_at_top_right,#1E3A8A_0%,#172554_35%,#071226_75%,#020617_100%)] text-white",
-    headerBorder: "border-white/0",
-    brandBadge:
-      "inline-flex rounded-full border border-white/10 bg-white/10 px-4 py-2 text-sm font-black text-white shadow-sm backdrop-blur",
-    heroTitle: "text-white",
-    heroText: "text-blue-100/90",
-    pill:
-      "rounded-full border border-white/20 bg-white/10 px-4 py-2 text-blue-50 shadow-sm backdrop-blur",
-    privacyCard:
-      "rounded-full border border-white/20 bg-white/10 px-5 py-3 text-sm font-bold leading-6 text-blue-50 shadow-sm backdrop-blur lg:max-w-sm",
-    card:
-      "rounded-3xl border border-white/10 bg-white/10 p-5 shadow-2xl shadow-black/20 backdrop-blur",
-    panel:
-      "min-h-[650px] rounded-3xl border border-white/10 bg-white/10 p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-7",
-    inner: "rounded-2xl border border-white/10 bg-[#111A3A]/70 p-5",
-    cardTitle: "text-white",
-    mutedText: "text-blue-100/75",
-    softText: "text-blue-200/50",
-    uploadBox:
-      "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-white/15 bg-[#111A3A]/80 px-5 py-10 text-center transition hover:border-blue-300/70 hover:bg-[#172554]/80",
-    primaryButton:
-      "rounded-2xl bg-[#2F80FF] px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF]",
-    generateButton:
-      "mt-6 w-full rounded-2xl bg-[#2F80FF] px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-blue-200/40",
-    correctButton:
-      "mt-6 w-full rounded-2xl bg-[#21D4A2] px-5 py-4 text-base font-black text-[#061427] shadow-lg shadow-emerald-400/20 transition hover:bg-[#34E7B4] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-blue-200/40",
-    optionActive: "border-[#2F80FF] bg-[#2F80FF]/20 text-white shadow-sm",
-    optionInactive:
-      "border-white/10 bg-[#111A3A]/70 text-blue-100 hover:border-blue-300/60 hover:bg-[#172554]/80",
-    questionCard:
-      "rounded-2xl border border-white/10 bg-[#111A3A]/75 p-5 shadow-xl shadow-black/10",
-    answerDefault:
-      "border-white/10 bg-[#0B1433]/80 text-blue-100 hover:border-blue-300/60 hover:bg-[#172554]/80",
-    answerCorrect: "border-emerald-300/50 bg-emerald-400/15 text-emerald-100",
-    answerWrong: "border-red-300/50 bg-red-400/15 text-red-100",
-    textarea:
-      "min-h-[170px] w-full rounded-2xl border border-white/10 bg-[#0B1433]/80 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-200/40 focus:border-blue-300 disabled:opacity-70",
-    input:
-      "w-full rounded-2xl border border-white/10 bg-[#0B1433]/80 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-200/40 focus:border-blue-300 disabled:opacity-70",
-    infoBox:
-      "mt-4 rounded-2xl border border-[#21D4A2]/30 bg-[#21D4A2]/10 p-3 text-sm leading-6 text-emerald-100",
-    loadedPdfBox:
-      "mt-5 rounded-2xl border border-[#21D4A2]/30 bg-[#21D4A2]/10 p-4",
-    loadedPdfTitle: "break-words font-black text-emerald-100",
-    loadedPdfText: "mt-2 text-sm text-emerald-100/80",
-    emptyBadge:
-      "rounded-full border border-[#21D4A2]/30 bg-[#21D4A2]/10 px-4 py-2 text-sm font-black text-emerald-100",
-    messageInfo: "border-blue-300/20 bg-blue-400/10 text-blue-100",
-    messageError: "border-red-300/20 bg-red-400/10 text-red-100",
-    warningBox:
-      "mt-4 rounded-2xl border border-amber-300/30 bg-amber-300/10 p-3 text-sm leading-6 text-amber-100",
+    const themes = {
+    white: {
+      main: "min-h-screen bg-slate-50 text-slate-950",
+      headerBorder: "border-slate-200",
+      brandBadge: "inline-flex rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-black text-blue-700",
+      heroTitle: "text-slate-950",
+      heroText: "text-slate-700",
+      pill: "rounded-full border border-slate-200 bg-white px-4 py-2 text-slate-700 shadow-sm",
+      privacyCard: "rounded-3xl border border-blue-100 bg-blue-50 p-5 text-sm leading-6 text-blue-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-slate-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-slate-200 bg-slate-50 p-5",
+      cardTitle: "text-slate-950",
+      mutedText: "text-slate-600",
+      softText: "text-slate-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-blue-300 bg-blue-50 px-5 py-10 text-center transition hover:border-blue-500 hover:bg-blue-100",
+      primaryButton: "rounded-2xl bg-blue-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-blue-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+      optionActive: "border-blue-500 bg-blue-50 text-blue-900",
+      optionInactive: "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50",
+      questionCard: "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-slate-200 bg-white p-4 text-sm leading-7 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-purple-400 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-purple-200 bg-purple-50 p-3 text-sm leading-6 text-purple-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-black text-blue-700",
+      messageInfo: "border-blue-100 bg-blue-50 text-blue-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    blackDark: {
+      main: "min-h-screen bg-black text-white",
+      headerBorder: "border-white/10",
+      brandBadge: "inline-flex rounded-full border border-white/10 bg-white px-4 py-2 text-sm font-black text-black",
+      heroTitle: "text-white",
+      heroText: "text-slate-300",
+      pill: "rounded-full border border-white/10 bg-white/5 px-4 py-2 text-slate-200",
+      privacyCard: "rounded-3xl border border-white/10 bg-zinc-950 p-5 text-sm leading-6 text-slate-300 shadow-2xl shadow-black/30 lg:max-w-sm",
+      card: "rounded-3xl border border-white/10 bg-zinc-950 p-5 shadow-2xl shadow-black/30",
+      panel: "min-h-[650px] rounded-3xl border border-white/10 bg-zinc-950 p-5 shadow-2xl shadow-black/30 sm:p-7",
+      inner: "rounded-2xl border border-white/10 bg-black p-5",
+      cardTitle: "text-white",
+      mutedText: "text-slate-300",
+      softText: "text-slate-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-white/20 bg-black px-5 py-10 text-center transition hover:border-white/60 hover:bg-white/5",
+      primaryButton: "rounded-2xl bg-white px-6 py-4 text-base font-black text-black shadow-lg shadow-white/10",
+      generateButton: "mt-6 w-full rounded-2xl bg-white px-5 py-4 text-base font-black text-black shadow-lg shadow-white/10 transition hover:bg-slate-200 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      optionActive: "border-white bg-white text-black",
+      optionInactive: "border-white/10 bg-black text-slate-300 hover:border-white/50 hover:bg-white/5",
+      questionCard: "rounded-2xl border border-white/10 bg-black p-5",
+      answerDefault: "border-white/10 bg-black text-slate-300 hover:border-white/50 hover:bg-white/5",
+      answerCorrect: "border-emerald-400 bg-emerald-500/10 text-emerald-100",
+      answerWrong: "border-red-400 bg-red-500/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-white/10 bg-black p-4 text-sm leading-7 text-white outline-none transition placeholder:text-slate-600 focus:border-white disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-purple-400/20 bg-purple-400/10 p-3 text-sm leading-6 text-purple-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-black text-slate-200",
+      messageInfo: "border-blue-400/20 bg-blue-400/10 text-blue-100",
+      messageError: "border-red-400/20 bg-red-400/10 text-red-100",
+    },
+
+    blackSoft: {
+      main: "min-h-screen bg-zinc-950 text-white",
+      headerBorder: "border-zinc-800",
+      brandBadge: "inline-flex rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-black text-zinc-100",
+      heroTitle: "text-white",
+      heroText: "text-zinc-300",
+      pill: "rounded-full border border-zinc-800 bg-zinc-900 px-4 py-2 text-zinc-200",
+      privacyCard: "rounded-3xl border border-zinc-800 bg-zinc-900 p-5 text-sm leading-6 text-zinc-300 shadow-xl shadow-black/30 lg:max-w-sm",
+      card: "rounded-3xl border border-zinc-800 bg-zinc-900 p-5 shadow-xl shadow-black/30",
+      panel: "min-h-[650px] rounded-3xl border border-zinc-800 bg-zinc-900 p-5 shadow-xl shadow-black/30 sm:p-7",
+      inner: "rounded-2xl border border-zinc-800 bg-zinc-950 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-zinc-300",
+      softText: "text-zinc-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-zinc-700 bg-zinc-950 px-5 py-10 text-center transition hover:border-zinc-400 hover:bg-zinc-800",
+      primaryButton: "rounded-2xl bg-zinc-100 px-6 py-4 text-base font-black text-zinc-950 shadow-lg shadow-white/10",
+      generateButton: "mt-6 w-full rounded-2xl bg-zinc-100 px-5 py-4 text-base font-black text-zinc-950 shadow-lg shadow-white/10 transition hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      optionActive: "border-zinc-100 bg-zinc-100 text-zinc-950",
+      optionInactive: "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-500",
+      questionCard: "rounded-2xl border border-zinc-800 bg-zinc-950 p-5",
+      answerDefault: "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-500",
+      answerCorrect: "border-emerald-400 bg-emerald-500/10 text-emerald-100",
+      answerWrong: "border-red-400 bg-red-500/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-zinc-800 bg-zinc-950 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-zinc-600 focus:border-zinc-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-violet-400/20 bg-violet-400/10 p-3 text-sm leading-6 text-violet-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-zinc-800 bg-zinc-950 px-4 py-2 text-sm font-black text-zinc-300",
+      messageInfo: "border-blue-400/20 bg-blue-400/10 text-blue-100",
+      messageError: "border-red-400/20 bg-red-400/10 text-red-100",
+    },
+
+    blueDark: {
+      main: "min-h-screen bg-blue-950 text-white",
+      headerBorder: "border-blue-300/20",
+      brandBadge: "inline-flex rounded-full border border-cyan-300/30 bg-cyan-300/10 px-4 py-2 text-sm font-black text-cyan-100",
+      heroTitle: "text-white",
+      heroText: "text-blue-100/80",
+      pill: "rounded-full border border-blue-300/20 bg-blue-300/10 px-4 py-2 text-blue-100",
+      privacyCard: "rounded-3xl border border-blue-300/20 bg-blue-900/50 p-5 text-sm leading-6 text-blue-100 shadow-2xl shadow-blue-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-blue-300/20 bg-blue-900/40 p-5 shadow-2xl shadow-blue-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-blue-300/20 bg-blue-900/40 p-5 shadow-2xl shadow-blue-950/30 sm:p-7",
+      inner: "rounded-2xl border border-blue-300/20 bg-blue-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-blue-100/75",
+      softText: "text-blue-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-cyan-300/40 bg-blue-950/70 px-5 py-10 text-center transition hover:border-cyan-200 hover:bg-blue-800/40",
+      primaryButton: "rounded-2xl bg-cyan-400 px-6 py-4 text-base font-black text-blue-950 shadow-lg shadow-cyan-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-cyan-400 px-5 py-4 text-base font-black text-blue-950 shadow-lg shadow-cyan-400/20 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:bg-blue-800 disabled:text-blue-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-400 px-5 py-4 text-base font-black text-blue-950 shadow-lg shadow-emerald-400/20 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:bg-blue-800 disabled:text-blue-400",
+      optionActive: "border-cyan-300 bg-cyan-400/20 text-cyan-100",
+      optionInactive: "border-blue-300/20 bg-blue-950/60 text-blue-100 hover:border-cyan-300/60",
+      questionCard: "rounded-2xl border border-blue-300/20 bg-blue-950/60 p-5",
+      answerDefault: "border-blue-300/20 bg-blue-950/60 text-blue-100 hover:border-cyan-300/60",
+      answerCorrect: "border-emerald-300 bg-emerald-400/10 text-emerald-100",
+      answerWrong: "border-red-300 bg-red-400/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-blue-300/20 bg-blue-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-300/40 focus:border-cyan-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-cyan-300/20 bg-cyan-300/10 p-3 text-sm leading-6 text-cyan-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-300/20 bg-emerald-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-cyan-300/20 bg-cyan-300/10 px-4 py-2 text-sm font-black text-cyan-100",
+      messageInfo: "border-cyan-300/20 bg-cyan-300/10 text-cyan-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    blueLight: {
+      main: "min-h-screen bg-blue-50 text-blue-950",
+      headerBorder: "border-blue-200",
+      brandBadge: "inline-flex rounded-full border border-blue-200 bg-white px-4 py-2 text-sm font-black text-blue-700 shadow-sm",
+      heroTitle: "text-blue-950",
+      heroText: "text-blue-900/80",
+      pill: "rounded-full border border-blue-200 bg-white px-4 py-2 text-blue-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-blue-200 bg-white p-5 text-sm leading-6 text-blue-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-blue-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-blue-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-blue-200 bg-blue-50 p-5",
+      cardTitle: "text-blue-950",
+      mutedText: "text-blue-900/70",
+      softText: "text-blue-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-blue-300 bg-blue-100 px-5 py-10 text-center transition hover:border-blue-500 hover:bg-blue-200",
+      primaryButton: "rounded-2xl bg-blue-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-blue-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-blue-200 disabled:text-blue-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-blue-200 disabled:text-blue-500",
+      optionActive: "border-blue-500 bg-blue-100 text-blue-950",
+      optionInactive: "border-blue-200 bg-white text-blue-900 hover:border-blue-300 hover:bg-blue-50",
+      questionCard: "rounded-2xl border border-blue-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-blue-200 bg-white text-blue-900 hover:border-blue-300 hover:bg-blue-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-blue-200 bg-white p-4 text-sm leading-7 text-blue-950 outline-none transition placeholder:text-blue-300 focus:border-blue-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-indigo-200 bg-indigo-50 p-3 text-sm leading-6 text-indigo-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-black text-blue-700",
+      messageInfo: "border-blue-200 bg-blue-50 text-blue-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    greenDark: {
+      main: "min-h-screen bg-emerald-950 text-white",
+      headerBorder: "border-emerald-300/20",
+      brandBadge: "inline-flex rounded-full border border-lime-300/30 bg-lime-300/10 px-4 py-2 text-sm font-black text-lime-100",
+      heroTitle: "text-white",
+      heroText: "text-emerald-100/80",
+      pill: "rounded-full border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-emerald-100",
+      privacyCard: "rounded-3xl border border-emerald-300/20 bg-emerald-900/50 p-5 text-sm leading-6 text-emerald-100 shadow-2xl shadow-emerald-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-emerald-300/20 bg-emerald-900/40 p-5 shadow-2xl shadow-emerald-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-emerald-300/20 bg-emerald-900/40 p-5 shadow-2xl shadow-emerald-950/30 sm:p-7",
+      inner: "rounded-2xl border border-emerald-300/20 bg-emerald-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-emerald-100/75",
+      softText: "text-emerald-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-lime-300/40 bg-emerald-950/70 px-5 py-10 text-center transition hover:border-lime-200 hover:bg-emerald-800/40",
+      primaryButton: "rounded-2xl bg-lime-400 px-6 py-4 text-base font-black text-emerald-950 shadow-lg shadow-lime-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-lime-400 px-5 py-4 text-base font-black text-emerald-950 shadow-lg shadow-lime-400/20 transition hover:bg-lime-300 disabled:cursor-not-allowed disabled:bg-emerald-800 disabled:text-emerald-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-400 px-5 py-4 text-base font-black text-emerald-950 shadow-lg shadow-emerald-400/20 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:bg-emerald-800 disabled:text-emerald-400",
+      optionActive: "border-lime-300 bg-lime-400/20 text-lime-100",
+      optionInactive: "border-emerald-300/20 bg-emerald-950/60 text-emerald-100 hover:border-lime-300/60",
+      questionCard: "rounded-2xl border border-emerald-300/20 bg-emerald-950/60 p-5",
+      answerDefault: "border-emerald-300/20 bg-emerald-950/60 text-emerald-100 hover:border-lime-300/60",
+      answerCorrect: "border-lime-300 bg-lime-400/10 text-lime-100",
+      answerWrong: "border-red-300 bg-red-400/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-emerald-300/20 bg-emerald-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-emerald-300/40 focus:border-lime-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-lime-300/20 bg-lime-300/10 p-3 text-sm leading-6 text-lime-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-lime-300/20 bg-lime-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-lime-100",
+      loadedPdfText: "mt-2 text-sm text-lime-100/80",
+      emptyBadge: "rounded-full border border-lime-300/20 bg-lime-300/10 px-4 py-2 text-sm font-black text-lime-100",
+      messageInfo: "border-lime-300/20 bg-lime-300/10 text-lime-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    greenLight: {
+      main: "min-h-screen bg-emerald-50 text-emerald-950",
+      headerBorder: "border-emerald-200",
+      brandBadge: "inline-flex rounded-full border border-emerald-200 bg-white px-4 py-2 text-sm font-black text-emerald-700 shadow-sm",
+      heroTitle: "text-emerald-950",
+      heroText: "text-emerald-900/80",
+      pill: "rounded-full border border-emerald-200 bg-white px-4 py-2 text-emerald-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-emerald-200 bg-white p-5 text-sm leading-6 text-emerald-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-emerald-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-emerald-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-emerald-200 bg-emerald-50 p-5",
+      cardTitle: "text-emerald-950",
+      mutedText: "text-emerald-900/70",
+      softText: "text-emerald-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-emerald-300 bg-emerald-100 px-5 py-10 text-center transition hover:border-emerald-500 hover:bg-emerald-200",
+      primaryButton: "rounded-2xl bg-emerald-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-emerald-200 disabled:text-emerald-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-lime-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-lime-600/20 transition hover:bg-lime-500 disabled:cursor-not-allowed disabled:bg-emerald-200 disabled:text-emerald-500",
+      optionActive: "border-emerald-500 bg-emerald-100 text-emerald-950",
+      optionInactive: "border-emerald-200 bg-white text-emerald-900 hover:border-emerald-300 hover:bg-emerald-50",
+      questionCard: "rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-emerald-200 bg-white text-emerald-900 hover:border-emerald-300 hover:bg-emerald-50",
+      answerCorrect: "border-lime-300 bg-lime-50 text-lime-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-emerald-200 bg-white p-4 text-sm leading-7 text-emerald-950 outline-none transition placeholder:text-emerald-300 focus:border-emerald-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-teal-200 bg-teal-50 p-3 text-sm leading-6 text-teal-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-lime-200 bg-lime-50 p-4",
+      loadedPdfTitle: "break-words font-black text-lime-900",
+      loadedPdfText: "mt-2 text-sm text-lime-800",
+      emptyBadge: "rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-black text-emerald-700",
+      messageInfo: "border-emerald-200 bg-emerald-50 text-emerald-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    redDark: {
+      main: "min-h-screen bg-red-950 text-white",
+      headerBorder: "border-red-300/20",
+      brandBadge: "inline-flex rounded-full border border-rose-300/30 bg-rose-300/10 px-4 py-2 text-sm font-black text-rose-100",
+      heroTitle: "text-white",
+      heroText: "text-red-100/80",
+      pill: "rounded-full border border-red-300/20 bg-red-300/10 px-4 py-2 text-red-100",
+      privacyCard: "rounded-3xl border border-red-300/20 bg-red-900/50 p-5 text-sm leading-6 text-red-100 shadow-2xl shadow-red-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-red-300/20 bg-red-900/40 p-5 shadow-2xl shadow-red-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-red-300/20 bg-red-900/40 p-5 shadow-2xl shadow-red-950/30 sm:p-7",
+      inner: "rounded-2xl border border-red-300/20 bg-red-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-red-100/75",
+      softText: "text-red-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-rose-300/40 bg-red-950/70 px-5 py-10 text-center transition hover:border-rose-200 hover:bg-red-800/40",
+      primaryButton: "rounded-2xl bg-rose-400 px-6 py-4 text-base font-black text-red-950 shadow-lg shadow-rose-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-rose-400 px-5 py-4 text-base font-black text-red-950 shadow-lg shadow-rose-400/20 transition hover:bg-rose-300 disabled:cursor-not-allowed disabled:bg-red-800 disabled:text-red-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-orange-400 px-5 py-4 text-base font-black text-red-950 shadow-lg shadow-orange-400/20 transition hover:bg-orange-300 disabled:cursor-not-allowed disabled:bg-red-800 disabled:text-red-400",
+      optionActive: "border-rose-300 bg-rose-400/20 text-rose-100",
+      optionInactive: "border-red-300/20 bg-red-950/60 text-red-100 hover:border-rose-300/60",
+      questionCard: "rounded-2xl border border-red-300/20 bg-red-950/60 p-5",
+      answerDefault: "border-red-300/20 bg-red-950/60 text-red-100 hover:border-rose-300/60",
+      answerCorrect: "border-emerald-300 bg-emerald-400/10 text-emerald-100",
+      answerWrong: "border-red-300 bg-red-400/20 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-red-300/20 bg-red-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-red-300/40 focus:border-rose-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-orange-300/20 bg-orange-300/10 p-3 text-sm leading-6 text-orange-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-orange-300/20 bg-orange-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-orange-100",
+      loadedPdfText: "mt-2 text-sm text-orange-100/80",
+      emptyBadge: "rounded-full border border-rose-300/20 bg-rose-300/10 px-4 py-2 text-sm font-black text-rose-100",
+      messageInfo: "border-orange-300/20 bg-orange-300/10 text-orange-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    redLight: {
+      main: "min-h-screen bg-red-50 text-red-950",
+      headerBorder: "border-red-200",
+      brandBadge: "inline-flex rounded-full border border-red-200 bg-white px-4 py-2 text-sm font-black text-red-700 shadow-sm",
+      heroTitle: "text-red-950",
+      heroText: "text-red-900/80",
+      pill: "rounded-full border border-red-200 bg-white px-4 py-2 text-red-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-red-200 bg-white p-5 text-sm leading-6 text-red-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-red-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-red-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-red-200 bg-red-50 p-5",
+      cardTitle: "text-red-950",
+      mutedText: "text-red-900/70",
+      softText: "text-red-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-red-300 bg-red-100 px-5 py-10 text-center transition hover:border-red-500 hover:bg-red-200",
+      primaryButton: "rounded-2xl bg-red-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-red-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-red-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-red-600/20 transition hover:bg-red-500 disabled:cursor-not-allowed disabled:bg-red-200 disabled:text-red-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-orange-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-orange-600/20 transition hover:bg-orange-500 disabled:cursor-not-allowed disabled:bg-red-200 disabled:text-red-500",
+      optionActive: "border-red-500 bg-red-100 text-red-950",
+      optionInactive: "border-red-200 bg-white text-red-900 hover:border-red-300 hover:bg-red-50",
+      questionCard: "rounded-2xl border border-red-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-red-200 bg-white text-red-900 hover:border-red-300 hover:bg-red-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-red-200 bg-white p-4 text-sm leading-7 text-red-950 outline-none transition placeholder:text-red-300 focus:border-red-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-orange-200 bg-orange-50 p-3 text-sm leading-6 text-orange-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-orange-200 bg-orange-50 p-4",
+      loadedPdfTitle: "break-words font-black text-orange-900",
+      loadedPdfText: "mt-2 text-sm text-orange-800",
+      emptyBadge: "rounded-full border border-red-200 bg-red-50 px-4 py-2 text-sm font-black text-red-700",
+      messageInfo: "border-orange-200 bg-orange-50 text-orange-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    orangeDark: {
+      main: "min-h-screen bg-orange-950 text-white",
+      headerBorder: "border-orange-300/20",
+      brandBadge: "inline-flex rounded-full border border-amber-300/30 bg-amber-300/10 px-4 py-2 text-sm font-black text-amber-100",
+      heroTitle: "text-white",
+      heroText: "text-orange-100/80",
+      pill: "rounded-full border border-orange-300/20 bg-orange-300/10 px-4 py-2 text-orange-100",
+      privacyCard: "rounded-3xl border border-orange-300/20 bg-orange-900/50 p-5 text-sm leading-6 text-orange-100 shadow-2xl shadow-orange-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-orange-300/20 bg-orange-900/40 p-5 shadow-2xl shadow-orange-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-orange-300/20 bg-orange-900/40 p-5 shadow-2xl shadow-orange-950/30 sm:p-7",
+      inner: "rounded-2xl border border-orange-300/20 bg-orange-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-orange-100/75",
+      softText: "text-orange-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-amber-300/40 bg-orange-950/70 px-5 py-10 text-center transition hover:border-amber-200 hover:bg-orange-800/40",
+      primaryButton: "rounded-2xl bg-amber-400 px-6 py-4 text-base font-black text-orange-950 shadow-lg shadow-amber-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-amber-400 px-5 py-4 text-base font-black text-orange-950 shadow-lg shadow-amber-400/20 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-orange-800 disabled:text-orange-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-400 px-5 py-4 text-base font-black text-orange-950 shadow-lg shadow-emerald-400/20 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:bg-orange-800 disabled:text-orange-400",
+      optionActive: "border-amber-300 bg-amber-400/20 text-amber-100",
+      optionInactive: "border-orange-300/20 bg-orange-950/60 text-orange-100 hover:border-amber-300/60",
+      questionCard: "rounded-2xl border border-orange-300/20 bg-orange-950/60 p-5",
+      answerDefault: "border-orange-300/20 bg-orange-950/60 text-orange-100 hover:border-amber-300/60",
+      answerCorrect: "border-emerald-300 bg-emerald-400/10 text-emerald-100",
+      answerWrong: "border-red-300 bg-red-400/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-orange-300/20 bg-orange-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-orange-300/40 focus:border-amber-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/10 p-3 text-sm leading-6 text-amber-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-300/20 bg-emerald-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-amber-300/20 bg-amber-300/10 px-4 py-2 text-sm font-black text-amber-100",
+      messageInfo: "border-amber-300/20 bg-amber-300/10 text-amber-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    orangeLight: {
+      main: "min-h-screen bg-orange-50 text-orange-950",
+      headerBorder: "border-orange-200",
+      brandBadge: "inline-flex rounded-full border border-orange-200 bg-white px-4 py-2 text-sm font-black text-orange-700 shadow-sm",
+      heroTitle: "text-orange-950",
+      heroText: "text-orange-900/80",
+      pill: "rounded-full border border-orange-200 bg-white px-4 py-2 text-orange-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-orange-200 bg-white p-5 text-sm leading-6 text-orange-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-orange-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-orange-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-orange-200 bg-orange-50 p-5",
+      cardTitle: "text-orange-950",
+      mutedText: "text-orange-900/70",
+      softText: "text-orange-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-orange-300 bg-orange-100 px-5 py-10 text-center transition hover:border-orange-500 hover:bg-orange-200",
+      primaryButton: "rounded-2xl bg-orange-500 px-6 py-4 text-base font-black text-white shadow-lg shadow-orange-500/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-orange-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-orange-500/20 transition hover:bg-orange-400 disabled:cursor-not-allowed disabled:bg-orange-200 disabled:text-orange-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-orange-200 disabled:text-orange-500",
+      optionActive: "border-orange-500 bg-orange-100 text-orange-950",
+      optionInactive: "border-orange-200 bg-white text-orange-900 hover:border-orange-300 hover:bg-orange-50",
+      questionCard: "rounded-2xl border border-orange-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-orange-200 bg-white text-orange-900 hover:border-orange-300 hover:bg-orange-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-orange-200 bg-white p-4 text-sm leading-7 text-orange-950 outline-none transition placeholder:text-orange-300 focus:border-orange-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-orange-200 bg-orange-50 px-4 py-2 text-sm font-black text-orange-700",
+      messageInfo: "border-amber-200 bg-amber-50 text-amber-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    pink: {
+      main: "min-h-screen bg-pink-50 text-pink-950",
+      headerBorder: "border-pink-200",
+      brandBadge: "inline-flex rounded-full border border-pink-200 bg-white px-4 py-2 text-sm font-black text-pink-700 shadow-sm",
+      heroTitle: "text-pink-950",
+      heroText: "text-pink-900/80",
+      pill: "rounded-full border border-pink-200 bg-white px-4 py-2 text-pink-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-pink-200 bg-white p-5 text-sm leading-6 text-pink-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-pink-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-pink-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-pink-200 bg-pink-50 p-5",
+      cardTitle: "text-pink-950",
+      mutedText: "text-pink-900/70",
+      softText: "text-pink-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-pink-300 bg-pink-100 px-5 py-10 text-center transition hover:border-pink-500 hover:bg-pink-200",
+      primaryButton: "rounded-2xl bg-pink-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-pink-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-pink-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-pink-600/20 transition hover:bg-pink-500 disabled:cursor-not-allowed disabled:bg-pink-200 disabled:text-pink-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-pink-200 disabled:text-pink-500",
+      optionActive: "border-pink-500 bg-pink-100 text-pink-950",
+      optionInactive: "border-pink-200 bg-white text-pink-900 hover:border-pink-300 hover:bg-pink-50",
+      questionCard: "rounded-2xl border border-pink-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-pink-200 bg-white text-pink-900 hover:border-pink-300 hover:bg-pink-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-pink-200 bg-white p-4 text-sm leading-7 text-pink-950 outline-none transition placeholder:text-pink-300 focus:border-pink-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-fuchsia-200 bg-fuchsia-50 p-3 text-sm leading-6 text-fuchsia-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-pink-200 bg-pink-50 px-4 py-2 text-sm font-black text-pink-700",
+      messageInfo: "border-pink-200 bg-pink-50 text-pink-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    lilac: {
+      main: "min-h-screen bg-violet-50 text-violet-950",
+      headerBorder: "border-violet-200",
+      brandBadge: "inline-flex rounded-full border border-violet-200 bg-white px-4 py-2 text-sm font-black text-violet-700 shadow-sm",
+      heroTitle: "text-violet-950",
+      heroText: "text-violet-900/80",
+      pill: "rounded-full border border-violet-200 bg-white px-4 py-2 text-violet-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-violet-200 bg-white p-5 text-sm leading-6 text-violet-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-violet-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-violet-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-violet-200 bg-violet-50 p-5",
+      cardTitle: "text-violet-950",
+      mutedText: "text-violet-900/70",
+      softText: "text-violet-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-violet-300 bg-violet-100 px-5 py-10 text-center transition hover:border-violet-500 hover:bg-violet-200",
+      primaryButton: "rounded-2xl bg-violet-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-violet-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-violet-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-violet-600/20 transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:bg-violet-200 disabled:text-violet-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-violet-200 disabled:text-violet-500",
+      optionActive: "border-violet-500 bg-violet-100 text-violet-950",
+      optionInactive: "border-violet-200 bg-white text-violet-900 hover:border-violet-300 hover:bg-violet-50",
+      questionCard: "rounded-2xl border border-violet-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-violet-200 bg-white text-violet-900 hover:border-violet-300 hover:bg-violet-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-violet-200 bg-white p-4 text-sm leading-7 text-violet-950 outline-none transition placeholder:text-violet-300 focus:border-violet-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-fuchsia-200 bg-fuchsia-50 p-3 text-sm leading-6 text-fuchsia-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-black text-violet-700",
+      messageInfo: "border-violet-200 bg-violet-50 text-violet-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    grayDark: {
+      main: "min-h-screen bg-slate-900 text-white",
+      headerBorder: "border-slate-700",
+      brandBadge: "inline-flex rounded-full border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-black text-slate-100",
+      heroTitle: "text-white",
+      heroText: "text-slate-300",
+      pill: "rounded-full border border-slate-700 bg-slate-800 px-4 py-2 text-slate-200",
+      privacyCard: "rounded-3xl border border-slate-700 bg-slate-800 p-5 text-sm leading-6 text-slate-300 shadow-xl shadow-black/20 lg:max-w-sm",
+      card: "rounded-3xl border border-slate-700 bg-slate-800 p-5 shadow-xl shadow-black/20",
+      panel: "min-h-[650px] rounded-3xl border border-slate-700 bg-slate-800 p-5 shadow-xl shadow-black/20 sm:p-7",
+      inner: "rounded-2xl border border-slate-700 bg-slate-900 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-slate-300",
+      softText: "text-slate-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-slate-600 bg-slate-900 px-5 py-10 text-center transition hover:border-slate-300 hover:bg-slate-700",
+      primaryButton: "rounded-2xl bg-slate-100 px-6 py-4 text-base font-black text-slate-950 shadow-lg shadow-white/10",
+      generateButton: "mt-6 w-full rounded-2xl bg-slate-100 px-5 py-4 text-base font-black text-slate-950 shadow-lg shadow-white/10 transition hover:bg-white disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-500",
+      optionActive: "border-slate-100 bg-slate-100 text-slate-950",
+      optionInactive: "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-400",
+      questionCard: "rounded-2xl border border-slate-700 bg-slate-900 p-5",
+      answerDefault: "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-400",
+      answerCorrect: "border-emerald-400 bg-emerald-500/10 text-emerald-100",
+      answerWrong: "border-red-400 bg-red-500/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-slate-700 bg-slate-900 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-slate-500 focus:border-slate-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-slate-600 bg-slate-900 p-3 text-sm leading-6 text-slate-200",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-black text-slate-300",
+      messageInfo: "border-blue-400/20 bg-blue-400/10 text-blue-100",
+      messageError: "border-red-400/20 bg-red-400/10 text-red-100",
+    },
+
+    grayLight: {
+      main: "min-h-screen bg-gray-100 text-gray-950",
+      headerBorder: "border-gray-300",
+      brandBadge: "inline-flex rounded-full border border-gray-300 bg-white px-4 py-2 text-sm font-black text-gray-700 shadow-sm",
+      heroTitle: "text-gray-950",
+      heroText: "text-gray-700",
+      pill: "rounded-full border border-gray-300 bg-white px-4 py-2 text-gray-700 shadow-sm",
+      privacyCard: "rounded-3xl border border-gray-300 bg-white p-5 text-sm leading-6 text-gray-700 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-gray-300 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-gray-300 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-gray-300 bg-gray-50 p-5",
+      cardTitle: "text-gray-950",
+      mutedText: "text-gray-600",
+      softText: "text-gray-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-gray-400 bg-gray-50 px-5 py-10 text-center transition hover:border-gray-600 hover:bg-gray-100",
+      primaryButton: "rounded-2xl bg-gray-900 px-6 py-4 text-base font-black text-white shadow-lg shadow-gray-900/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-gray-900 px-5 py-4 text-base font-black text-white shadow-lg shadow-gray-900/20 transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-500",
+      optionActive: "border-gray-900 bg-gray-900 text-white",
+      optionInactive: "border-gray-300 bg-white text-gray-700 hover:border-gray-500 hover:bg-gray-50",
+      questionCard: "rounded-2xl border border-gray-300 bg-white p-5 shadow-sm",
+      answerDefault: "border-gray-300 bg-white text-gray-700 hover:border-gray-500 hover:bg-gray-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-gray-300 bg-white p-4 text-sm leading-7 text-gray-950 outline-none transition placeholder:text-gray-400 focus:border-gray-700 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-gray-300 bg-gray-50 p-3 text-sm leading-6 text-gray-700",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-gray-300 bg-white px-4 py-2 text-sm font-black text-gray-700",
+      messageInfo: "border-blue-200 bg-blue-50 text-blue-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    cyan: {
+      main: "min-h-screen bg-cyan-50 text-cyan-950",
+      headerBorder: "border-cyan-200",
+      brandBadge: "inline-flex rounded-full border border-cyan-200 bg-white px-4 py-2 text-sm font-black text-cyan-700 shadow-sm",
+      heroTitle: "text-cyan-950",
+      heroText: "text-cyan-900/80",
+      pill: "rounded-full border border-cyan-200 bg-white px-4 py-2 text-cyan-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-cyan-200 bg-white p-5 text-sm leading-6 text-cyan-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-cyan-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-cyan-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-cyan-200 bg-cyan-50 p-5",
+      cardTitle: "text-cyan-950",
+      mutedText: "text-cyan-900/70",
+      softText: "text-cyan-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-cyan-300 bg-cyan-100 px-5 py-10 text-center transition hover:border-cyan-500 hover:bg-cyan-200",
+      primaryButton: "rounded-2xl bg-cyan-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-cyan-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-cyan-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-cyan-600/20 transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:bg-cyan-200 disabled:text-cyan-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-cyan-200 disabled:text-cyan-500",
+      optionActive: "border-cyan-500 bg-cyan-100 text-cyan-950",
+      optionInactive: "border-cyan-200 bg-white text-cyan-900 hover:border-cyan-300 hover:bg-cyan-50",
+      questionCard: "rounded-2xl border border-cyan-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-cyan-200 bg-white text-cyan-900 hover:border-cyan-300 hover:bg-cyan-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-cyan-200 bg-white p-4 text-sm leading-7 text-cyan-950 outline-none transition placeholder:text-cyan-300 focus:border-cyan-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-sky-200 bg-sky-50 p-3 text-sm leading-6 text-sky-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-cyan-200 bg-cyan-50 px-4 py-2 text-sm font-black text-cyan-700",
+      messageInfo: "border-cyan-200 bg-cyan-50 text-cyan-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    amber: {
+      main: "min-h-screen bg-amber-50 text-amber-950",
+      headerBorder: "border-amber-200",
+      brandBadge: "inline-flex rounded-full border border-amber-200 bg-white px-4 py-2 text-sm font-black text-amber-700 shadow-sm",
+      heroTitle: "text-amber-950",
+      heroText: "text-amber-900/80",
+      pill: "rounded-full border border-amber-200 bg-white px-4 py-2 text-amber-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-amber-200 bg-white p-5 text-sm leading-6 text-amber-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-amber-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-amber-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-amber-200 bg-amber-50 p-5",
+      cardTitle: "text-amber-950",
+      mutedText: "text-amber-900/70",
+      softText: "text-amber-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-amber-300 bg-amber-100 px-5 py-10 text-center transition hover:border-amber-500 hover:bg-amber-200",
+      primaryButton: "rounded-2xl bg-amber-500 px-6 py-4 text-base font-black text-white shadow-lg shadow-amber-500/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-amber-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-amber-200 disabled:text-amber-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-amber-200 disabled:text-amber-500",
+      optionActive: "border-amber-500 bg-amber-100 text-amber-950",
+      optionInactive: "border-amber-200 bg-white text-amber-900 hover:border-amber-300 hover:bg-amber-50",
+      questionCard: "rounded-2xl border border-amber-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-amber-200 bg-white text-amber-900 hover:border-amber-300 hover:bg-amber-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-amber-200 bg-white p-4 text-sm leading-7 text-amber-950 outline-none transition placeholder:text-amber-300 focus:border-amber-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-yellow-200 bg-yellow-50 p-3 text-sm leading-6 text-yellow-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-amber-200 bg-amber-50 px-4 py-2 text-sm font-black text-amber-700",
+      messageInfo: "border-amber-200 bg-amber-50 text-amber-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+    studyflowClean: {
+      main: "min-h-screen bg-[#F8FAFC] text-[#020617]",
+
+      headerBorder: "border-[#DDE7F3]",
+
+      brandBadge:
+        "inline-flex rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-sm font-black text-[#2563EB]",
+
+      heroTitle: "text-[#020617]",
+
+      heroText: "text-[#0F274A]",
+
+      pill:
+        "rounded-full border border-[#D7E3F2] bg-white px-4 py-2 text-[#0F274A] shadow-sm",
+
+      privacyCard:
+        "rounded-3xl border border-[#BFDBFE] bg-[#EFF6FF] p-5 text-sm leading-6 text-[#1E3A5F] shadow-sm lg:max-w-sm",
+
+      card:
+        "rounded-3xl border border-[#DDE7F3] bg-white p-5 shadow-sm",
+
+      panel:
+        "min-h-[650px] rounded-3xl border border-[#DDE7F3] bg-white p-5 shadow-sm sm:p-7",
+
+      inner:
+        "rounded-2xl border border-[#DDE7F3] bg-[#F8FAFC] p-5",
+
+      cardTitle: "text-[#020617]",
+
+      mutedText: "text-[#64748B]",
+
+      softText: "text-[#94A3B8]",
+
+      uploadBox:
+        "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-[#93C5FD] bg-[#EFF6FF] px-5 py-10 text-center transition hover:border-[#2563EB] hover:bg-[#DBEAFE]",
+
+      primaryButton:
+        "rounded-2xl bg-[#2563EB] px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-[#1D4ED8]",
+
+      generateButton:
+        "mt-6 w-full rounded-2xl bg-[#2563EB] px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+
+      correctButton:
+        "mt-6 w-full rounded-2xl bg-[#059669] px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-[#047857] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+
+      optionActive:
+        "border-[#2563EB] bg-[#EFF6FF] text-[#1E3A8A]",
+
+      optionInactive:
+        "border-[#DDE7F3] bg-white text-[#334155] hover:border-[#93C5FD] hover:bg-[#EFF6FF]",
+
+      questionCard:
+        "rounded-2xl border border-[#DDE7F3] bg-white p-5 shadow-sm",
+
+      answerDefault:
+        "border-[#DDE7F3] bg-white text-[#334155] hover:border-[#93C5FD] hover:bg-[#EFF6FF]",
+
+      answerCorrect:
+        "border-[#86EFAC] bg-[#F0FDF4] text-[#166534]",
+
+      answerWrong:
+        "border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]",
+
+      textarea:
+        "min-h-[170px] w-full rounded-2xl border border-[#DDE7F3] bg-white p-4 text-sm leading-7 text-[#020617] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] disabled:opacity-70",
+
+      infoBox:
+        "mt-4 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] p-3 text-sm leading-6 text-[#4C1D95]",
+
+      loadedPdfBox:
+        "mt-5 rounded-2xl border border-[#BBF7D0] bg-[#F0FDF4] p-4",
+
+      loadedPdfTitle:
+        "break-words font-black text-[#166534]",
+
+      loadedPdfText:
+        "mt-2 text-sm text-[#15803D]",
+
+      emptyBadge:
+        "rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-sm font-black text-[#2563EB]",
+
+      messageInfo:
+        "border-[#BFDBFE] bg-[#EFF6FF] text-[#1E3A8A]",
+
+      messageError:
+        "border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]",
+    },
+    studyflowPremiumDark: {
+  main:
+    "min-h-screen bg-[radial-gradient(circle_at_top_right,#1E3A8A_0%,#172554_35%,#071226_75%,#020617_100%)] text-white",
+
+  headerBorder: "border-white/0",
+
+  brandBadge:
+    "inline-flex rounded-full border border-white/10 bg-white/10 px-4 py-2 text-sm font-black text-white shadow-sm backdrop-blur",
+
+  heroTitle: "text-white",
+
+  heroText: "text-blue-100/90",
+
+  pill:
+    "rounded-full border border-white/20 bg-white/10 px-4 py-2 text-blue-50 shadow-sm backdrop-blur",
+
+  privacyCard:
+    "rounded-full border border-white/20 bg-white/10 px-5 py-3 text-sm font-bold leading-6 text-blue-50 shadow-sm backdrop-blur lg:max-w-sm",
+
+  card:
+    "rounded-3xl border border-white/10 bg-white/10 p-5 shadow-2xl shadow-black/20 backdrop-blur",
+
+  panel:
+    "min-h-[650px] rounded-3xl border border-white/10 bg-white/10 p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-7",
+
+  inner:
+    "rounded-2xl border border-white/10 bg-[#111A3A]/70 p-5",
+
+  cardTitle: "text-white",
+
+  mutedText: "text-blue-100/75",
+
+  softText: "text-blue-200/50",
+
+  uploadBox:
+    "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-white/15 bg-[#111A3A]/80 px-5 py-10 text-center transition hover:border-blue-300/70 hover:bg-[#172554]/80",
+
+  primaryButton:
+    "rounded-2xl bg-[#2F80FF] px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF]",
+
+  generateButton:
+    "mt-6 w-full rounded-2xl bg-[#2F80FF] px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-blue-200/40",
+
+  correctButton:
+    "mt-6 w-full rounded-2xl bg-[#21D4A2] px-5 py-4 text-base font-black text-[#061427] shadow-lg shadow-emerald-400/20 transition hover:bg-[#34E7B4] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-blue-200/40",
+
+  optionActive:
+    "border-[#2F80FF] bg-[#2F80FF]/20 text-white shadow-sm",
+
+  optionInactive:
+    "border-white/10 bg-[#111A3A]/70 text-blue-100 hover:border-blue-300/60 hover:bg-[#172554]/80",
+
+  questionCard:
+    "rounded-2xl border border-white/10 bg-[#111A3A]/75 p-5 shadow-xl shadow-black/10",
+
+  answerDefault:
+    "border-white/10 bg-[#0B1433]/80 text-blue-100 hover:border-blue-300/60 hover:bg-[#172554]/80",
+
+  answerCorrect:
+    "border-emerald-300/50 bg-emerald-400/15 text-emerald-100",
+
+  answerWrong:
+    "border-red-300/50 bg-red-400/15 text-red-100",
+
+  textarea:
+    "min-h-[170px] w-full rounded-2xl border border-white/10 bg-[#0B1433]/80 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-200/40 focus:border-blue-300 disabled:opacity-70",
+
+  infoBox:
+    "mt-4 rounded-2xl border border-[#21D4A2]/30 bg-[#21D4A2]/10 p-3 text-sm leading-6 text-emerald-100",
+
+  loadedPdfBox:
+    "mt-5 rounded-2xl border border-[#21D4A2]/30 bg-[#21D4A2]/10 p-4",
+
+  loadedPdfTitle:
+    "break-words font-black text-emerald-100",
+
+  loadedPdfText:
+    "mt-2 text-sm text-emerald-100/80",
+
+  emptyBadge:
+    "rounded-full border border-[#21D4A2]/30 bg-[#21D4A2]/10 px-4 py-2 text-sm font-black text-emerald-100",
+
+  messageInfo:
+    "border-blue-300/20 bg-blue-400/10 text-blue-100",
+
+  messageError:
+    "border-red-300/20 bg-red-400/10 text-red-100",
+},
   };
+
+  const ACTIVE_THEME = "studyflowPremiumDark"; // Change this to the desired theme key
+  const theme = themes[ACTIVE_THEME];
 
   return (
     <main className={theme.main}>
@@ -1048,6 +2051,59 @@ export default function Home() {
                 {error || mensaje}
               </section>
             )}
+
+            {historial.length > 0 && (
+              <section className={theme.card}>
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className={`text-xl font-black ${theme.cardTitle}`}>
+                    Historial
+                  </h2>
+                  <span className={`text-xs font-semibold ${theme.softText}`}>
+                    {historial.length}/10 guardados
+                  </span>
+                </div>
+
+                <ul className="mt-4 space-y-2">
+                  {historial.map((entrada) => (
+                    <li
+                      key={entrada.id}
+                      className={`flex items-stretch gap-2 rounded-2xl border p-2 transition ${theme.optionInactive}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => cargarExamenHistorial(entrada)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <span className="block truncate text-sm font-black">
+                          {entrada.tema}
+                        </span>
+
+                        <span className={`mt-1 block text-xs ${theme.softText}`}>
+                          {entrada.cantidad} preguntas · {entrada.tipo} ·{" "}
+                          {new Date(entrada.fecha).toLocaleDateString("es-ES")}
+                        </span>
+
+                        <span className={`mt-2 block text-xs font-black ${theme.mutedText}`}>
+                          {entrada.corregido && entrada.nota !== null
+                            ? `Nota: ${entrada.nota}/10 · Aciertos: ${entrada.preguntasAcertadas}/${entrada.preguntasTotales}`
+                            : `Sin corregir · Aciertos: ${entrada.preguntasAcertadas}/${entrada.preguntasTotales}`}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-label="Eliminar examen del historial"
+                        title="Eliminar examen"
+                        onClick={() => eliminarExamenHistorial(entrada.id)}
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-red-300/30 bg-red-500/10 text-lg text-red-100 transition hover:bg-red-500/20"
+                      >
+                        🗑️
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </aside>
 
           <section className={theme.panel}>
@@ -1058,6 +2114,7 @@ export default function Home() {
                     {error}
                   </div>
                 )}
+
                 <div className={theme.emptyBadge}>
                   {modoCreacion === "pdf"
                     ? "Listo para practicar con PDF"
@@ -1153,14 +2210,27 @@ export default function Home() {
                 </section>
 
                 {corregido && (
-                  <section className="mt-6 rounded-2xl border border-emerald-300 bg-emerald-50 p-5 text-emerald-950">
+                  <section
+                    ref={resultadoRef}
+                    className="mt-6 rounded-2xl border border-emerald-300 bg-emerald-50 p-5 text-emerald-950"
+                  >
                     <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                       <div>
                         <p className="text-lg font-black">Resultado</p>
 
-                        <p className="mt-2 text-4xl font-black">
-                          {notaFinal !== null ? `${notaFinal}/10` : "Corregido"}
-                        </p>
+                        <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center">
+                          <p className="text-4xl font-black">
+                            {notaFinal !== null ? `${notaFinal}/10` : "Corregido"}
+                          </p>
+
+                          <button
+                            type="button"
+                            onClick={cerrarExamen}
+                            className="w-fit rounded-xl border border-emerald-200 bg-white px-4 py-2 text-sm font-black text-emerald-900 transition hover:bg-emerald-100"
+                          >
+                            Cerrar examen
+                          </button>
+                        </div>
 
                         {tipoPregunta === "mixto" && (
                           <div className="mt-4 rounded-2xl border border-emerald-200 bg-white p-4 text-sm leading-6 text-emerald-900">
