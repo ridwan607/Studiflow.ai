@@ -1,164 +1,263 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
-type TipoPregunta = "test" | "verdadero_falso" | "mixto";
+type TipoPregunta = "test" | "verdadero_falso" | "mixto" | "desarrollo";
 
 type Pregunta = {
-  tipo: Exclude<TipoPregunta, "mixto">;
+  tipo: "test" | "verdadero_falso" | "desarrollo";
   pregunta: string;
   opciones: string[];
   respuesta: string;
   explicacion: string;
+  puntosClave?: string[];
+  criteriosCorreccion?: string[];
 };
 
-type Modo = "estudio" | "examen";
-
-type HistorialSimulacro = {
-  id: string;
-  archivo: string;
-  tipo: string;
-  preguntas: number;
-  correctas: number;
-  porcentaje: number;
-  fecha: string;
+type ResultadoGemini = {
+  resumen: string;
+  preguntas: Pregunta[];
+  palabrasClave: string[];
+  aviso?: string | null;
+  chunksTotales?: number;
+  chunksUsados?: number;
+  caracteresUsados?: number;
 };
 
-const MAX_FILE_SIZE_MB = 40;
+type InfoPDF = {
+  paginas: number;
+  caracteres: number;
+  caracteresUsados: number;
+  texto: string;
+  textoRecortado: boolean;
+};
+
+type CorreccionDesarrollo = {
+  indice: number;
+  nota: number;
+  feedback: string;
+  puntosAcertados: string[];
+  puntosFaltantes: string[];
+  respuestaIdeal: string;
+};
+
+const MAX_FILE_SIZE_MB = 50;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 const MAX_TEXT_LENGTH = 120000;
 
 export default function Home() {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const panelDocumentoRef = useRef<HTMLDivElement | null>(null);
-  const resultadosRef = useRef<HTMLElement | null>(null);
-  const notaRef = useRef<HTMLDivElement | null>(null);
+  const [archivo, setArchivo] = useState<File | null>(null);
+  const [infoPDF, setInfoPDF] = useState<InfoPDF | null>(null);
 
-  const [nombrePDF, setNombrePDF] = useState("");
-  const [mensaje, setMensaje] = useState("");
-  const [paginas, setPaginas] = useState(0);
-  const [caracteres, setCaracteres] = useState(0);
-  const [texto, setTexto] = useState("");
-
-  const [resumen, setResumen] = useState("");
-  const [resumenAbierto, setResumenAbierto] = useState(false);
-  const [preguntas, setPreguntas] = useState<Pregunta[]>([]);
-  const [palabrasClave, setPalabrasClave] = useState<string[]>([]);
-
-  const [procesandoPDF, setProcesandoPDF] = useState(false);
-  const [generando, setGenerando] = useState(false);
   const [cantidadPreguntas, setCantidadPreguntas] = useState(10);
   const [tipoPregunta, setTipoPregunta] = useState<TipoPregunta>("test");
 
-  const [modo, setModo] = useState<Modo>("examen");
-  const [respuestasUsuario, setRespuestasUsuario] = useState<string[]>([]);
-  const [examenCorregido, setExamenCorregido] = useState(false);
+  const [resultado, setResultado] = useState<ResultadoGemini | null>(null);
+  const [respuestas, setRespuestas] = useState<Record<number, string>>({});
+  const [correccionesDesarrollo, setCorreccionesDesarrollo] = useState<
+    Record<number, CorreccionDesarrollo>
+  >({});
 
-  const [copiado, setCopiado] = useState(false);
-  const [resultadoCopiado, setResultadoCopiado] = useState(false);
-  const [historial, setHistorial] = useState<HistorialSimulacro[]>([]);
+  const [cargandoPDF, setCargandoPDF] = useState(false);
+  const [generando, setGenerando] = useState(false);
+  const [corrigiendoDesarrollo, setCorrigiendoDesarrollo] = useState(false);
 
-  useEffect(() => {
-    const historialGuardado = localStorage.getItem("studyflow-historial");
+  const [corregido, setCorregido] = useState(false);
+  const [error, setError] = useState("");
+  const [mensaje, setMensaje] = useState("");
 
-    if (historialGuardado) {
-      try {
-        setHistorial(JSON.parse(historialGuardado));
-      } catch {
-        localStorage.removeItem("studyflow-historial");
+  const preguntas = resultado?.preguntas ?? [];
+  const palabrasClave = resultado?.palabrasClave ?? [];
+
+  const opcionesCantidad =
+    tipoPregunta === "desarrollo" ? [3, 5, 10] : [10, 20, 25, 30, 50];
+
+  const preguntasObjetivas = preguntas.filter(
+    (pregunta) => pregunta.tipo !== "desarrollo"
+  );
+
+  const preguntasDesarrollo = preguntas.filter(
+    (pregunta) => pregunta.tipo === "desarrollo"
+  );
+
+  const respuestasCorrectas = useMemo(() => {
+    if (!corregido) return 0;
+
+    return preguntasObjetivas.filter((pregunta) => {
+      const indiceReal = preguntas.findIndex((p) => p === pregunta);
+      return respuestas[indiceReal] === pregunta.respuesta;
+    }).length;
+  }, [corregido, preguntas, preguntasObjetivas, respuestas]);
+
+  const preguntasFalladas = useMemo(() => {
+    if (!corregido) return [];
+
+    return preguntas.filter((pregunta, index) => {
+      if (pregunta.tipo === "desarrollo") {
+        const correccion = correccionesDesarrollo[index];
+        return correccion ? correccion.nota < 5 : false;
       }
+
+      return respuestas[index] !== pregunta.respuesta;
+    });
+  }, [corregido, preguntas, respuestas, correccionesDesarrollo]);
+
+  const notaDesarrolloMedia = useMemo(() => {
+    const correcciones = Object.values(correccionesDesarrollo);
+
+    if (correcciones.length === 0) return null;
+
+    const suma = correcciones.reduce(
+      (total, correccion) => total + correccion.nota,
+      0
+    );
+
+    return Number((suma / correcciones.length).toFixed(1));
+  }, [correccionesDesarrollo]);
+
+  const notaObjetiva = useMemo(() => {
+    if (preguntasObjetivas.length === 0) return null;
+
+    return Number(
+      ((respuestasCorrectas / preguntasObjetivas.length) * 10).toFixed(1)
+    );
+  }, [preguntasObjetivas.length, respuestasCorrectas]);
+
+  const notaFinal = useMemo(() => {
+    if (!corregido) return null;
+
+    const numeroObjetivas = preguntasObjetivas.length;
+    const correcciones = Object.values(correccionesDesarrollo);
+    const numeroDesarrollo = correcciones.length;
+
+    const puntosObjetivas = respuestasCorrectas;
+    const puntosMaximosObjetivas = numeroObjetivas;
+
+    const puntosDesarrollo = correcciones.reduce(
+      (total, correccion) => total + (correccion.nota / 10) * 2,
+      0
+    );
+
+    const puntosMaximosDesarrollo = numeroDesarrollo * 2;
+
+    const puntosTotales = puntosObjetivas + puntosDesarrollo;
+    const puntosMaximos = puntosMaximosObjetivas + puntosMaximosDesarrollo;
+
+    if (puntosMaximos === 0) return null;
+
+    return Number(((puntosTotales / puntosMaximos) * 10).toFixed(1));
+  }, [
+    corregido,
+    preguntasObjetivas.length,
+    respuestasCorrectas,
+    correccionesDesarrollo,
+  ]);
+
+  const puntosExamenMixto = useMemo(() => {
+    const numeroObjetivas = preguntasObjetivas.length;
+    const numeroDesarrollo = preguntasDesarrollo.length;
+
+    const puntosMaximosObjetivas = numeroObjetivas;
+    const puntosMaximosDesarrollo = numeroDesarrollo * 2;
+    const puntosMaximosTotales = puntosMaximosObjetivas + puntosMaximosDesarrollo;
+
+    return {
+      numeroObjetivas,
+      numeroDesarrollo,
+      puntosMaximosObjetivas,
+      puntosMaximosDesarrollo,
+      puntosMaximosTotales,
+    };
+  }, [preguntasObjetivas.length, preguntasDesarrollo.length]);
+
+  const porcentajeObjetivo =
+    preguntasObjetivas.length > 0
+      ? Math.round((respuestasCorrectas / preguntasObjetivas.length) * 100)
+      : null;
+
+  const normalizarTexto = (valor: string) =>
+    valor
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^\p{L}\p{N}\s]/gu, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const temasDebiles =
+    preguntasFalladas.length === 0
+      ? []
+      : Array.from(
+          new Set(
+            preguntasFalladas.flatMap((pregunta) => {
+              const textoPregunta = normalizarTexto(
+                `${pregunta.pregunta} ${pregunta.respuesta} ${pregunta.explicacion}`
+              );
+
+              const clavesRelacionadas = palabrasClave
+                .filter((palabra) =>
+                  textoPregunta.includes(normalizarTexto(palabra))
+                )
+                .slice(0, 2);
+
+              if (clavesRelacionadas.length > 0) {
+                return clavesRelacionadas;
+              }
+
+              return pregunta.pregunta
+                .replace(/[¿?.,:;()"]/g, "")
+                .split(/\s+/)
+                .filter((palabra) => palabra.length > 6)
+                .slice(0, 2);
+            })
+          )
+        )
+          .filter(Boolean)
+          .slice(0, 6);
+
+  const nivelResultado = useMemo(() => {
+    if (notaFinal === null) return "";
+
+    if (notaFinal >= 9) return "Nivel excelente";
+    if (notaFinal >= 7) return "Buen nivel";
+    if (notaFinal >= 5) return "Aprobado, pero toca repasar";
+    return "Necesitas reforzar el tema";
+  }, [notaFinal]);
+
+  const descripcionResultado = useMemo(() => {
+    if (notaFinal === null) return "";
+
+    if (notaFinal >= 9) {
+      return "Dominas muy bien este bloque. Puedes subir la dificultad o generar otro simulacro.";
     }
-  }, []);
 
-  const obtenerTituloSimulacro = () => {
-    if (tipoPregunta === "verdadero_falso") {
-      return "Simulacro Verdadero / Falso";
+    if (notaFinal >= 7) {
+      return "Vas bien, pero todavía puedes mejorar algunos conceptos concretos.";
     }
 
-    if (tipoPregunta === "mixto") {
-      return "Simulacro mixto";
+    if (notaFinal >= 5) {
+      return "Tienes una base, pero hay partes que deberías repasar antes del examen.";
     }
 
-    return "Simulacro tipo test";
-  };
+    return "Conviene volver al resumen, repasar los puntos débiles y repetir las preguntas falladas.";
+  }, [notaFinal]);
 
-  const obtenerTituloDescarga = () => {
-    if (tipoPregunta === "verdadero_falso") {
-      return "SIMULACRO VERDADERO / FALSO";
-    }
-
-    if (tipoPregunta === "mixto") {
-      return "SIMULACRO MIXTO";
-    }
-
-    return "SIMULACRO TIPO TEST";
-  };
-
-  const resetear = () => {
-    setNombrePDF("");
-    setMensaje("");
-    setPaginas(0);
-    setCaracteres(0);
-    setTexto("");
-    setResumen("");
-    setResumenAbierto(false);
-    setPreguntas([]);
-    setPalabrasClave([]);
-    setCantidadPreguntas(10);
-    setTipoPregunta("test");
-    setModo("examen");
-    setRespuestasUsuario([]);
-    setExamenCorregido(false);
-    setCopiado(false);
-    setResultadoCopiado(false);
-
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  };
-
-  const bajarAlPanelDocumento = () => {
-    setTimeout(() => {
-      panelDocumentoRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
-    }, 100);
-  };
-
-  const bajarAResultados = () => {
-    setTimeout(() => {
-      resultadosRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
-    }, 100);
-  };
-
-  const subirANota = () => {
-    setTimeout(() => {
-      notaRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "center",
-      });
-    }, 100);
-  };
-
-  const extraerTextoPDFEnCliente = async (archivo: File) => {
+  const extraerTextoPDFEnCliente = async (archivoPDF: File) => {
     const pdfjs = await import("pdfjs-dist");
 
     pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
-    const buffer = await archivo.arrayBuffer();
+    const buffer = await archivoPDF.arrayBuffer();
 
     const pdf = await pdfjs.getDocument({
       data: new Uint8Array(buffer),
       useSystemFonts: true,
     } as any).promise;
 
+    const paginas = pdf.numPages;
     const textosPorPagina: string[] = [];
 
-    for (let numeroPagina = 1; numeroPagina <= pdf.numPages; numeroPagina++) {
+    for (let numeroPagina = 1; numeroPagina <= paginas; numeroPagina++) {
       const pagina = await pdf.getPage(numeroPagina);
       const contenido = await pagina.getTextContent();
 
@@ -173,7 +272,6 @@ export default function Home() {
         .join(" ");
 
       textosPorPagina.push(textoPagina);
-
       pagina.cleanup();
     }
 
@@ -188,7 +286,7 @@ export default function Home() {
     await (pdf as any).destroy?.();
 
     return {
-      paginas: pdf.numPages,
+      paginas,
       caracteres: textoLimpio.length,
       caracteresUsados: textoRecortado.length,
       texto: textoRecortado,
@@ -196,1067 +294,1523 @@ export default function Home() {
     };
   };
 
-  const seleccionarPDF = async (
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const archivo = event.target.files?.[0];
+  const seleccionarPDF = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const archivoSeleccionado = event.target.files?.[0];
 
-    if (!archivo) return;
+    setError("");
+    setMensaje("");
+    setResultado(null);
+    setRespuestas({});
+    setCorreccionesDesarrollo({});
+    setCorregido(false);
+    setArchivo(null);
+    setInfoPDF(null);
 
-    resetear();
+    if (!archivoSeleccionado) return;
 
-    setNombrePDF(archivo.name);
-    setProcesandoPDF(true);
+    if (archivoSeleccionado.type !== "application/pdf") {
+      setError("Selecciona un archivo PDF válido.");
+      return;
+    }
 
-    bajarAlPanelDocumento();
+    if (archivoSeleccionado.size > MAX_FILE_SIZE_BYTES) {
+      setError(`El PDF no puede superar los ${MAX_FILE_SIZE_MB} MB.`);
+      return;
+    }
 
     try {
-      if (archivo.type !== "application/pdf") {
-        setMensaje("El archivo debe ser un PDF.");
-        return;
-      }
+      setCargandoPDF(true);
+      setMensaje("Extrayendo texto del PDF en tu navegador...");
 
-      if (!archivo.name.toLowerCase().endsWith(".pdf")) {
-        setMensaje("El archivo debe tener extensión .pdf.");
-        return;
-      }
+      const info = await extraerTextoPDFEnCliente(archivoSeleccionado);
 
-      if (archivo.size > MAX_FILE_SIZE_BYTES) {
-        setMensaje(
-          `El PDF es demasiado grande. El tamaño máximo permitido es ${MAX_FILE_SIZE_MB} MB.`
+      if (info.texto.length < 500) {
+        setError(
+          "El PDF tiene muy poco texto extraíble. Puede que sea un PDF escaneado o una imagen."
         );
         return;
       }
 
-      const datos = await extraerTextoPDFEnCliente(archivo);
-
-      if (datos.caracteres < 500) {
-        setMensaje(
-          "PDF procesado, pero no se ha encontrado texto suficiente. Prueba con un PDF donde el texto se pueda seleccionar."
-        );
-        setPaginas(datos.paginas);
-        setCaracteres(datos.caracteres);
-        setTexto(datos.texto);
-        return;
-      }
+      setArchivo(archivoSeleccionado);
+      setInfoPDF(info);
 
       setMensaje(
-        datos.textoRecortado
-          ? `PDF procesado correctamente. El documento es largo, así que se usarán los primeros ${MAX_TEXT_LENGTH.toLocaleString(
+        info.textoRecortado
+          ? `PDF cargado. Se usarán ${info.caracteresUsados.toLocaleString(
               "es-ES"
-            )} caracteres para generar preguntas repartidas por bloques.`
-          : "PDF procesado correctamente."
+            )} caracteres de ${info.caracteres.toLocaleString(
+              "es-ES"
+            )} extraídos.`
+          : `PDF cargado. Se han extraído ${info.caracteres.toLocaleString(
+              "es-ES"
+            )} caracteres.`
       );
-
-      setPaginas(datos.paginas);
-      setCaracteres(datos.caracteres);
-      setTexto(datos.texto);
-
-      bajarAlPanelDocumento();
     } catch (error) {
-      console.error("ERROR EXTRAYENDO PDF EN CLIENTE:", error);
-
-      setMensaje(
-        "No se ha podido procesar este PDF. Prueba con otro PDF con texto seleccionable."
+      console.error(error);
+      setError(
+        "No se ha podido leer el PDF. Prueba con otro archivo o con un PDF donde el texto se pueda seleccionar."
       );
     } finally {
-      setProcesandoPDF(false);
+      setCargandoPDF(false);
     }
   };
 
-  const generarContenido = async () => {
-    if (!texto) return;
-
-    setGenerando(true);
-    setResumen("");
-    setResumenAbierto(false);
-    setPreguntas([]);
-    setPalabrasClave([]);
-    setRespuestasUsuario([]);
-    setExamenCorregido(false);
-    setCopiado(false);
-    setResultadoCopiado(false);
-    setModo("examen");
+  const generarSimulacro = async () => {
+    if (!infoPDF?.texto) {
+      setError("Primero sube un PDF válido.");
+      return;
+    }
 
     try {
-      const respuesta = await fetch("/api/generate-gemini", {
+      setGenerando(true);
+      setError("");
+      setMensaje("Generando simulacro con IA...");
+      setResultado(null);
+      setRespuestas({});
+      setCorreccionesDesarrollo({});
+      setCorregido(false);
+
+      const response = await fetch("/api/generate-gemini", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          texto,
+          texto: infoPDF.texto,
           cantidadPreguntas,
           tipoPregunta,
           variacion: Date.now(),
         }),
       });
 
-      const datos = await respuesta.json();
+      const data = await response.json();
 
-      if (!respuesta.ok) {
-        setMensaje(datos.error || "Error generando contenido");
-        return;
+      if (!response.ok) {
+        throw new Error(data.error || "Error generando el simulacro.");
       }
 
-      setMensaje(datos.aviso || "");
-      setResumen(datos.resumen);
-      setPreguntas(datos.preguntas);
-      setPalabrasClave(datos.palabrasClave || []);
-      setRespuestasUsuario(Array(datos.preguntas.length).fill(""));
-
-      bajarAResultados();
+      setResultado(data);
+      setMensaje("Simulacro generado correctamente.");
     } catch (error) {
       console.error(error);
-      setMensaje("Ha ocurrido un error generando el contenido.");
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Error desconocido generando el simulacro."
+      );
     } finally {
       setGenerando(false);
     }
   };
 
-  const seleccionarRespuesta = (indicePregunta: number, opcion: string) => {
-    if (examenCorregido) return;
-
-    const nuevasRespuestas = [...respuestasUsuario];
-    nuevasRespuestas[indicePregunta] = opcion;
-    setRespuestasUsuario(nuevasRespuestas);
+  const responderPregunta = (indice: number, respuesta: string) => {
+    setRespuestas((prev) => ({
+      ...prev,
+      [indice]: respuesta,
+    }));
   };
 
-  const guardarEnHistorial = (correctas: number, porcentaje: number) => {
-    const nuevoResultado: HistorialSimulacro = {
-      id:
-        typeof crypto !== "undefined" && crypto.randomUUID
-          ? crypto.randomUUID()
-          : String(Date.now()),
-      archivo: nombrePDF || "Documento sin nombre",
-      tipo: obtenerTituloSimulacro(),
-      preguntas: preguntas.length,
-      correctas,
-      porcentaje,
-      fecha: new Date().toLocaleString("es-ES"),
-    };
+  const corregirSimulacro = async () => {
+    setError("");
 
-    const nuevoHistorial = [nuevoResultado, ...historial].slice(0, 5);
+    const preguntasSinResponder = preguntas.filter((pregunta, index) => {
+      const respuesta = respuestas[index];
 
-    setHistorial(nuevoHistorial);
-    localStorage.setItem(
-      "studyflow-historial",
-      JSON.stringify(nuevoHistorial)
-    );
-  };
+      return !respuesta || respuesta.trim().length === 0;
+    });
 
-  const corregirExamen = () => {
-    const faltan = preguntas.length - respuestasContestadas;
-
-    if (faltan > 0) {
-      const confirmar = window.confirm(
-        `Te faltan ${faltan} pregunta${
-          faltan === 1 ? "" : "s"
-        } por responder. ¿Quieres corregir igualmente?`
-      );
-
-      if (!confirmar) return;
-    }
-
-    const correctas = preguntas.filter(
-      (pregunta, index) => respuestasUsuario[index] === pregunta.respuesta
-    ).length;
-
-    const porcentaje =
-      preguntas.length > 0
-        ? Math.round((correctas / preguntas.length) * 100)
-        : 0;
-
-    setExamenCorregido(true);
-    guardarEnHistorial(correctas, porcentaje);
-    subirANota();
-  };
-
-  const repetirSimulacroCompleto = () => {
-    setRespuestasUsuario(Array(preguntas.length).fill(""));
-    setExamenCorregido(false);
-    setModo("examen");
-
-    bajarAResultados();
-  };
-
-  const repetirFalladas = () => {
-    const preguntasFalladas = preguntas.filter(
-      (pregunta, index) => respuestasUsuario[index] !== pregunta.respuesta
-    );
-
-    if (preguntasFalladas.length === 0) {
-      setMensaje("Perfecto. No tienes preguntas falladas.");
+    if (preguntasSinResponder.length > 0) {
+      setError("Responde todas las preguntas antes de corregir.");
       return;
     }
 
-    setPreguntas(preguntasFalladas);
-    setRespuestasUsuario(Array(preguntasFalladas.length).fill(""));
-    setExamenCorregido(false);
-    setModo("examen");
+    const preguntasDesarrolloConIndice = preguntas
+      .map((pregunta, index) => ({ pregunta, index }))
+      .filter(({ pregunta }) => pregunta.tipo === "desarrollo");
 
-    bajarAResultados();
+    if (preguntasDesarrolloConIndice.length === 0) {
+      setCorregido(true);
+      setMensaje("Simulacro corregido.");
+      return;
+    }
+
+    try {
+      setCorrigiendoDesarrollo(true);
+      setMensaje("Corrigiendo respuestas redactadas con IA...");
+
+      const response = await fetch("/api/correct-desarrollo", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          preguntas: preguntasDesarrolloConIndice.map(({ pregunta, index }) => ({
+            indice: index,
+            pregunta: pregunta.pregunta,
+            respuestaIdeal: pregunta.respuesta,
+            explicacion: pregunta.explicacion,
+            puntosClave: pregunta.puntosClave ?? [],
+            criteriosCorreccion: pregunta.criteriosCorreccion ?? [],
+            respuestaUsuario: respuestas[index],
+          })),
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Error corrigiendo respuestas.");
+      }
+
+      const correcciones: Record<number, CorreccionDesarrollo> = {};
+
+      for (const correccion of data.correcciones as CorreccionDesarrollo[]) {
+        correcciones[correccion.indice] = correccion;
+      }
+
+      setCorreccionesDesarrollo(correcciones);
+      setCorregido(true);
+      setMensaje("Simulacro corregido.");
+    } catch (error) {
+      console.error(error);
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Error desconocido corrigiendo respuestas de desarrollo."
+      );
+    } finally {
+      setCorrigiendoDesarrollo(false);
+    }
   };
 
-  const obtenerContenidoExamen = (conSoluciones: boolean) => {
-    return `
-StudyFlow AI - Simulacro de examen
+  const repetirFalladas = () => {
+    if (preguntasFalladas.length === 0 || !resultado) return;
 
-Archivo: ${nombrePDF}
-
-========================
-RESUMEN
-========================
-
-${resumen}
-
-========================
-${obtenerTituloDescarga()}
-========================
-
-${preguntas
-  .map((pregunta, index) => {
-    const opciones = pregunta.opciones
-      .map((opcion, i) => `${String.fromCharCode(65 + i)}. ${opcion}`)
-      .join("\n");
-
-    const solucion = conSoluciones
-      ? `\nRespuesta correcta: ${pregunta.respuesta}\nExplicación: ${pregunta.explicacion}\n`
-      : "";
-
-    return `
-${index + 1}. ${pregunta.pregunta}
-
-${opciones}
-${solucion}`;
-  })
-  .join("\n")}
-
-${
-  conSoluciones
-    ? "Documento generado con soluciones."
-    : "Documento generado sin soluciones."
-}
-`;
-  };
-
-  const descargarArchivoTexto = (contenido: string, nombre: string) => {
-    const blob = new Blob([contenido], {
-      type: "text/plain;charset=utf-8",
+    setResultado({
+      ...resultado,
+      preguntas: preguntasFalladas,
     });
 
+    setRespuestas({});
+    setCorreccionesDesarrollo({});
+    setCorregido(false);
+    setMensaje("Modo repaso: solo preguntas falladas.");
+  };
+
+  const repetirMismasPreguntas = () => {
+    setRespuestas({});
+    setCorreccionesDesarrollo({});
+    setCorregido(false);
+    setMensaje("Puedes repetir el simulacro con las mismas preguntas.");
+  };
+
+  const nuevoSimulacro = async () => {
+    await generarSimulacro();
+  };
+
+  const descargarExamen = () => {
+    if (!resultado) return;
+
+    const contenido = [
+      "STUDYFLOW AI - SIMULACRO",
+      "",
+      `Archivo: ${archivo?.name ?? "PDF"}`,
+      `Tipo: ${tipoPregunta}`,
+      `Preguntas: ${preguntas.length}`,
+      "",
+      "RESUMEN",
+      resultado.resumen,
+      "",
+      "PREGUNTAS",
+      ...preguntas.flatMap((pregunta, index) => {
+        if (pregunta.tipo === "desarrollo") {
+          return [
+            "",
+            `${index + 1}. ${pregunta.pregunta}`,
+            "Respuesta:",
+            "",
+            "__________________________________________________",
+            "__________________________________________________",
+            "__________________________________________________",
+          ];
+        }
+
+        return [
+          "",
+          `${index + 1}. ${pregunta.pregunta}`,
+          ...pregunta.opciones.map((opcion) => `- ${opcion}`),
+        ];
+      }),
+    ].join("\n");
+
+    const blob = new Blob([contenido], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-
     const enlace = document.createElement("a");
-    enlace.href = url;
-    enlace.download = nombre;
 
-    document.body.appendChild(enlace);
+    enlace.href = url;
+    enlace.download = "simulacro-studyflow.txt";
     enlace.click();
 
-    document.body.removeChild(enlace);
     URL.revokeObjectURL(url);
   };
 
-  const descargarExamenSinSoluciones = () => {
-    descargarArchivoTexto(
-      obtenerContenidoExamen(false),
-      `studyflow-examen-${nombrePDF || "simulacro"}.txt`
-    );
+  const descargarSoluciones = () => {
+    if (!resultado) return;
+
+    const contenido = [
+      "STUDYFLOW AI - SOLUCIONES",
+      "",
+      `Archivo: ${archivo?.name ?? "PDF"}`,
+      "",
+      ...preguntas.flatMap((pregunta, index) => {
+        const correccion = correccionesDesarrollo[index];
+
+        if (pregunta.tipo === "desarrollo") {
+          return [
+            "",
+            `${index + 1}. ${pregunta.pregunta}`,
+            `Respuesta ideal: ${pregunta.respuesta}`,
+            pregunta.puntosClave?.length
+              ? `Puntos clave: ${pregunta.puntosClave.join(", ")}`
+              : "",
+            correccion
+              ? `Corrección del usuario: ${correccion.nota}/10 - ${correccion.feedback}`
+              : "",
+          ].filter(Boolean);
+        }
+
+        return [
+          "",
+          `${index + 1}. ${pregunta.pregunta}`,
+          `Respuesta correcta: ${pregunta.respuesta}`,
+          `Explicación: ${pregunta.explicacion}`,
+        ];
+      }),
+    ].join("\n");
+
+    const blob = new Blob([contenido], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const enlace = document.createElement("a");
+
+    enlace.href = url;
+    enlace.download = "soluciones-studyflow.txt";
+    enlace.click();
+
+    URL.revokeObjectURL(url);
+  };
+    const themes = {
+    white: {
+      main: "min-h-screen bg-slate-50 text-slate-950",
+      headerBorder: "border-slate-200",
+      brandBadge: "inline-flex rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-black text-blue-700",
+      heroTitle: "text-slate-950",
+      heroText: "text-slate-700",
+      pill: "rounded-full border border-slate-200 bg-white px-4 py-2 text-slate-700 shadow-sm",
+      privacyCard: "rounded-3xl border border-blue-100 bg-blue-50 p-5 text-sm leading-6 text-blue-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-slate-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-slate-200 bg-slate-50 p-5",
+      cardTitle: "text-slate-950",
+      mutedText: "text-slate-600",
+      softText: "text-slate-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-blue-300 bg-blue-50 px-5 py-10 text-center transition hover:border-blue-500 hover:bg-blue-100",
+      primaryButton: "rounded-2xl bg-blue-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-blue-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+      optionActive: "border-blue-500 bg-blue-50 text-blue-900",
+      optionInactive: "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50",
+      questionCard: "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-slate-200 bg-white p-4 text-sm leading-7 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-purple-400 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-purple-200 bg-purple-50 p-3 text-sm leading-6 text-purple-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-black text-blue-700",
+      messageInfo: "border-blue-100 bg-blue-50 text-blue-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    blackDark: {
+      main: "min-h-screen bg-black text-white",
+      headerBorder: "border-white/10",
+      brandBadge: "inline-flex rounded-full border border-white/10 bg-white px-4 py-2 text-sm font-black text-black",
+      heroTitle: "text-white",
+      heroText: "text-slate-300",
+      pill: "rounded-full border border-white/10 bg-white/5 px-4 py-2 text-slate-200",
+      privacyCard: "rounded-3xl border border-white/10 bg-zinc-950 p-5 text-sm leading-6 text-slate-300 shadow-2xl shadow-black/30 lg:max-w-sm",
+      card: "rounded-3xl border border-white/10 bg-zinc-950 p-5 shadow-2xl shadow-black/30",
+      panel: "min-h-[650px] rounded-3xl border border-white/10 bg-zinc-950 p-5 shadow-2xl shadow-black/30 sm:p-7",
+      inner: "rounded-2xl border border-white/10 bg-black p-5",
+      cardTitle: "text-white",
+      mutedText: "text-slate-300",
+      softText: "text-slate-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-white/20 bg-black px-5 py-10 text-center transition hover:border-white/60 hover:bg-white/5",
+      primaryButton: "rounded-2xl bg-white px-6 py-4 text-base font-black text-black shadow-lg shadow-white/10",
+      generateButton: "mt-6 w-full rounded-2xl bg-white px-5 py-4 text-base font-black text-black shadow-lg shadow-white/10 transition hover:bg-slate-200 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      optionActive: "border-white bg-white text-black",
+      optionInactive: "border-white/10 bg-black text-slate-300 hover:border-white/50 hover:bg-white/5",
+      questionCard: "rounded-2xl border border-white/10 bg-black p-5",
+      answerDefault: "border-white/10 bg-black text-slate-300 hover:border-white/50 hover:bg-white/5",
+      answerCorrect: "border-emerald-400 bg-emerald-500/10 text-emerald-100",
+      answerWrong: "border-red-400 bg-red-500/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-white/10 bg-black p-4 text-sm leading-7 text-white outline-none transition placeholder:text-slate-600 focus:border-white disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-purple-400/20 bg-purple-400/10 p-3 text-sm leading-6 text-purple-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-black text-slate-200",
+      messageInfo: "border-blue-400/20 bg-blue-400/10 text-blue-100",
+      messageError: "border-red-400/20 bg-red-400/10 text-red-100",
+    },
+
+    blackSoft: {
+      main: "min-h-screen bg-zinc-950 text-white",
+      headerBorder: "border-zinc-800",
+      brandBadge: "inline-flex rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-black text-zinc-100",
+      heroTitle: "text-white",
+      heroText: "text-zinc-300",
+      pill: "rounded-full border border-zinc-800 bg-zinc-900 px-4 py-2 text-zinc-200",
+      privacyCard: "rounded-3xl border border-zinc-800 bg-zinc-900 p-5 text-sm leading-6 text-zinc-300 shadow-xl shadow-black/30 lg:max-w-sm",
+      card: "rounded-3xl border border-zinc-800 bg-zinc-900 p-5 shadow-xl shadow-black/30",
+      panel: "min-h-[650px] rounded-3xl border border-zinc-800 bg-zinc-900 p-5 shadow-xl shadow-black/30 sm:p-7",
+      inner: "rounded-2xl border border-zinc-800 bg-zinc-950 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-zinc-300",
+      softText: "text-zinc-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-zinc-700 bg-zinc-950 px-5 py-10 text-center transition hover:border-zinc-400 hover:bg-zinc-800",
+      primaryButton: "rounded-2xl bg-zinc-100 px-6 py-4 text-base font-black text-zinc-950 shadow-lg shadow-white/10",
+      generateButton: "mt-6 w-full rounded-2xl bg-zinc-100 px-5 py-4 text-base font-black text-zinc-950 shadow-lg shadow-white/10 transition hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500",
+      optionActive: "border-zinc-100 bg-zinc-100 text-zinc-950",
+      optionInactive: "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-500",
+      questionCard: "rounded-2xl border border-zinc-800 bg-zinc-950 p-5",
+      answerDefault: "border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-500",
+      answerCorrect: "border-emerald-400 bg-emerald-500/10 text-emerald-100",
+      answerWrong: "border-red-400 bg-red-500/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-zinc-800 bg-zinc-950 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-zinc-600 focus:border-zinc-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-violet-400/20 bg-violet-400/10 p-3 text-sm leading-6 text-violet-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-zinc-800 bg-zinc-950 px-4 py-2 text-sm font-black text-zinc-300",
+      messageInfo: "border-blue-400/20 bg-blue-400/10 text-blue-100",
+      messageError: "border-red-400/20 bg-red-400/10 text-red-100",
+    },
+
+    blueDark: {
+      main: "min-h-screen bg-blue-950 text-white",
+      headerBorder: "border-blue-300/20",
+      brandBadge: "inline-flex rounded-full border border-cyan-300/30 bg-cyan-300/10 px-4 py-2 text-sm font-black text-cyan-100",
+      heroTitle: "text-white",
+      heroText: "text-blue-100/80",
+      pill: "rounded-full border border-blue-300/20 bg-blue-300/10 px-4 py-2 text-blue-100",
+      privacyCard: "rounded-3xl border border-blue-300/20 bg-blue-900/50 p-5 text-sm leading-6 text-blue-100 shadow-2xl shadow-blue-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-blue-300/20 bg-blue-900/40 p-5 shadow-2xl shadow-blue-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-blue-300/20 bg-blue-900/40 p-5 shadow-2xl shadow-blue-950/30 sm:p-7",
+      inner: "rounded-2xl border border-blue-300/20 bg-blue-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-blue-100/75",
+      softText: "text-blue-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-cyan-300/40 bg-blue-950/70 px-5 py-10 text-center transition hover:border-cyan-200 hover:bg-blue-800/40",
+      primaryButton: "rounded-2xl bg-cyan-400 px-6 py-4 text-base font-black text-blue-950 shadow-lg shadow-cyan-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-cyan-400 px-5 py-4 text-base font-black text-blue-950 shadow-lg shadow-cyan-400/20 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:bg-blue-800 disabled:text-blue-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-400 px-5 py-4 text-base font-black text-blue-950 shadow-lg shadow-emerald-400/20 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:bg-blue-800 disabled:text-blue-400",
+      optionActive: "border-cyan-300 bg-cyan-400/20 text-cyan-100",
+      optionInactive: "border-blue-300/20 bg-blue-950/60 text-blue-100 hover:border-cyan-300/60",
+      questionCard: "rounded-2xl border border-blue-300/20 bg-blue-950/60 p-5",
+      answerDefault: "border-blue-300/20 bg-blue-950/60 text-blue-100 hover:border-cyan-300/60",
+      answerCorrect: "border-emerald-300 bg-emerald-400/10 text-emerald-100",
+      answerWrong: "border-red-300 bg-red-400/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-blue-300/20 bg-blue-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-300/40 focus:border-cyan-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-cyan-300/20 bg-cyan-300/10 p-3 text-sm leading-6 text-cyan-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-300/20 bg-emerald-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-cyan-300/20 bg-cyan-300/10 px-4 py-2 text-sm font-black text-cyan-100",
+      messageInfo: "border-cyan-300/20 bg-cyan-300/10 text-cyan-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    blueLight: {
+      main: "min-h-screen bg-blue-50 text-blue-950",
+      headerBorder: "border-blue-200",
+      brandBadge: "inline-flex rounded-full border border-blue-200 bg-white px-4 py-2 text-sm font-black text-blue-700 shadow-sm",
+      heroTitle: "text-blue-950",
+      heroText: "text-blue-900/80",
+      pill: "rounded-full border border-blue-200 bg-white px-4 py-2 text-blue-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-blue-200 bg-white p-5 text-sm leading-6 text-blue-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-blue-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-blue-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-blue-200 bg-blue-50 p-5",
+      cardTitle: "text-blue-950",
+      mutedText: "text-blue-900/70",
+      softText: "text-blue-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-blue-300 bg-blue-100 px-5 py-10 text-center transition hover:border-blue-500 hover:bg-blue-200",
+      primaryButton: "rounded-2xl bg-blue-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-blue-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-blue-200 disabled:text-blue-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-blue-200 disabled:text-blue-500",
+      optionActive: "border-blue-500 bg-blue-100 text-blue-950",
+      optionInactive: "border-blue-200 bg-white text-blue-900 hover:border-blue-300 hover:bg-blue-50",
+      questionCard: "rounded-2xl border border-blue-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-blue-200 bg-white text-blue-900 hover:border-blue-300 hover:bg-blue-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-blue-200 bg-white p-4 text-sm leading-7 text-blue-950 outline-none transition placeholder:text-blue-300 focus:border-blue-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-indigo-200 bg-indigo-50 p-3 text-sm leading-6 text-indigo-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-black text-blue-700",
+      messageInfo: "border-blue-200 bg-blue-50 text-blue-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    greenDark: {
+      main: "min-h-screen bg-emerald-950 text-white",
+      headerBorder: "border-emerald-300/20",
+      brandBadge: "inline-flex rounded-full border border-lime-300/30 bg-lime-300/10 px-4 py-2 text-sm font-black text-lime-100",
+      heroTitle: "text-white",
+      heroText: "text-emerald-100/80",
+      pill: "rounded-full border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-emerald-100",
+      privacyCard: "rounded-3xl border border-emerald-300/20 bg-emerald-900/50 p-5 text-sm leading-6 text-emerald-100 shadow-2xl shadow-emerald-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-emerald-300/20 bg-emerald-900/40 p-5 shadow-2xl shadow-emerald-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-emerald-300/20 bg-emerald-900/40 p-5 shadow-2xl shadow-emerald-950/30 sm:p-7",
+      inner: "rounded-2xl border border-emerald-300/20 bg-emerald-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-emerald-100/75",
+      softText: "text-emerald-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-lime-300/40 bg-emerald-950/70 px-5 py-10 text-center transition hover:border-lime-200 hover:bg-emerald-800/40",
+      primaryButton: "rounded-2xl bg-lime-400 px-6 py-4 text-base font-black text-emerald-950 shadow-lg shadow-lime-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-lime-400 px-5 py-4 text-base font-black text-emerald-950 shadow-lg shadow-lime-400/20 transition hover:bg-lime-300 disabled:cursor-not-allowed disabled:bg-emerald-800 disabled:text-emerald-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-400 px-5 py-4 text-base font-black text-emerald-950 shadow-lg shadow-emerald-400/20 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:bg-emerald-800 disabled:text-emerald-400",
+      optionActive: "border-lime-300 bg-lime-400/20 text-lime-100",
+      optionInactive: "border-emerald-300/20 bg-emerald-950/60 text-emerald-100 hover:border-lime-300/60",
+      questionCard: "rounded-2xl border border-emerald-300/20 bg-emerald-950/60 p-5",
+      answerDefault: "border-emerald-300/20 bg-emerald-950/60 text-emerald-100 hover:border-lime-300/60",
+      answerCorrect: "border-lime-300 bg-lime-400/10 text-lime-100",
+      answerWrong: "border-red-300 bg-red-400/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-emerald-300/20 bg-emerald-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-emerald-300/40 focus:border-lime-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-lime-300/20 bg-lime-300/10 p-3 text-sm leading-6 text-lime-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-lime-300/20 bg-lime-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-lime-100",
+      loadedPdfText: "mt-2 text-sm text-lime-100/80",
+      emptyBadge: "rounded-full border border-lime-300/20 bg-lime-300/10 px-4 py-2 text-sm font-black text-lime-100",
+      messageInfo: "border-lime-300/20 bg-lime-300/10 text-lime-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    greenLight: {
+      main: "min-h-screen bg-emerald-50 text-emerald-950",
+      headerBorder: "border-emerald-200",
+      brandBadge: "inline-flex rounded-full border border-emerald-200 bg-white px-4 py-2 text-sm font-black text-emerald-700 shadow-sm",
+      heroTitle: "text-emerald-950",
+      heroText: "text-emerald-900/80",
+      pill: "rounded-full border border-emerald-200 bg-white px-4 py-2 text-emerald-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-emerald-200 bg-white p-5 text-sm leading-6 text-emerald-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-emerald-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-emerald-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-emerald-200 bg-emerald-50 p-5",
+      cardTitle: "text-emerald-950",
+      mutedText: "text-emerald-900/70",
+      softText: "text-emerald-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-emerald-300 bg-emerald-100 px-5 py-10 text-center transition hover:border-emerald-500 hover:bg-emerald-200",
+      primaryButton: "rounded-2xl bg-emerald-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-emerald-200 disabled:text-emerald-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-lime-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-lime-600/20 transition hover:bg-lime-500 disabled:cursor-not-allowed disabled:bg-emerald-200 disabled:text-emerald-500",
+      optionActive: "border-emerald-500 bg-emerald-100 text-emerald-950",
+      optionInactive: "border-emerald-200 bg-white text-emerald-900 hover:border-emerald-300 hover:bg-emerald-50",
+      questionCard: "rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-emerald-200 bg-white text-emerald-900 hover:border-emerald-300 hover:bg-emerald-50",
+      answerCorrect: "border-lime-300 bg-lime-50 text-lime-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-emerald-200 bg-white p-4 text-sm leading-7 text-emerald-950 outline-none transition placeholder:text-emerald-300 focus:border-emerald-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-teal-200 bg-teal-50 p-3 text-sm leading-6 text-teal-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-lime-200 bg-lime-50 p-4",
+      loadedPdfTitle: "break-words font-black text-lime-900",
+      loadedPdfText: "mt-2 text-sm text-lime-800",
+      emptyBadge: "rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-black text-emerald-700",
+      messageInfo: "border-emerald-200 bg-emerald-50 text-emerald-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    redDark: {
+      main: "min-h-screen bg-red-950 text-white",
+      headerBorder: "border-red-300/20",
+      brandBadge: "inline-flex rounded-full border border-rose-300/30 bg-rose-300/10 px-4 py-2 text-sm font-black text-rose-100",
+      heroTitle: "text-white",
+      heroText: "text-red-100/80",
+      pill: "rounded-full border border-red-300/20 bg-red-300/10 px-4 py-2 text-red-100",
+      privacyCard: "rounded-3xl border border-red-300/20 bg-red-900/50 p-5 text-sm leading-6 text-red-100 shadow-2xl shadow-red-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-red-300/20 bg-red-900/40 p-5 shadow-2xl shadow-red-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-red-300/20 bg-red-900/40 p-5 shadow-2xl shadow-red-950/30 sm:p-7",
+      inner: "rounded-2xl border border-red-300/20 bg-red-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-red-100/75",
+      softText: "text-red-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-rose-300/40 bg-red-950/70 px-5 py-10 text-center transition hover:border-rose-200 hover:bg-red-800/40",
+      primaryButton: "rounded-2xl bg-rose-400 px-6 py-4 text-base font-black text-red-950 shadow-lg shadow-rose-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-rose-400 px-5 py-4 text-base font-black text-red-950 shadow-lg shadow-rose-400/20 transition hover:bg-rose-300 disabled:cursor-not-allowed disabled:bg-red-800 disabled:text-red-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-orange-400 px-5 py-4 text-base font-black text-red-950 shadow-lg shadow-orange-400/20 transition hover:bg-orange-300 disabled:cursor-not-allowed disabled:bg-red-800 disabled:text-red-400",
+      optionActive: "border-rose-300 bg-rose-400/20 text-rose-100",
+      optionInactive: "border-red-300/20 bg-red-950/60 text-red-100 hover:border-rose-300/60",
+      questionCard: "rounded-2xl border border-red-300/20 bg-red-950/60 p-5",
+      answerDefault: "border-red-300/20 bg-red-950/60 text-red-100 hover:border-rose-300/60",
+      answerCorrect: "border-emerald-300 bg-emerald-400/10 text-emerald-100",
+      answerWrong: "border-red-300 bg-red-400/20 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-red-300/20 bg-red-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-red-300/40 focus:border-rose-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-orange-300/20 bg-orange-300/10 p-3 text-sm leading-6 text-orange-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-orange-300/20 bg-orange-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-orange-100",
+      loadedPdfText: "mt-2 text-sm text-orange-100/80",
+      emptyBadge: "rounded-full border border-rose-300/20 bg-rose-300/10 px-4 py-2 text-sm font-black text-rose-100",
+      messageInfo: "border-orange-300/20 bg-orange-300/10 text-orange-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    redLight: {
+      main: "min-h-screen bg-red-50 text-red-950",
+      headerBorder: "border-red-200",
+      brandBadge: "inline-flex rounded-full border border-red-200 bg-white px-4 py-2 text-sm font-black text-red-700 shadow-sm",
+      heroTitle: "text-red-950",
+      heroText: "text-red-900/80",
+      pill: "rounded-full border border-red-200 bg-white px-4 py-2 text-red-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-red-200 bg-white p-5 text-sm leading-6 text-red-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-red-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-red-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-red-200 bg-red-50 p-5",
+      cardTitle: "text-red-950",
+      mutedText: "text-red-900/70",
+      softText: "text-red-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-red-300 bg-red-100 px-5 py-10 text-center transition hover:border-red-500 hover:bg-red-200",
+      primaryButton: "rounded-2xl bg-red-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-red-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-red-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-red-600/20 transition hover:bg-red-500 disabled:cursor-not-allowed disabled:bg-red-200 disabled:text-red-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-orange-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-orange-600/20 transition hover:bg-orange-500 disabled:cursor-not-allowed disabled:bg-red-200 disabled:text-red-500",
+      optionActive: "border-red-500 bg-red-100 text-red-950",
+      optionInactive: "border-red-200 bg-white text-red-900 hover:border-red-300 hover:bg-red-50",
+      questionCard: "rounded-2xl border border-red-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-red-200 bg-white text-red-900 hover:border-red-300 hover:bg-red-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-red-200 bg-white p-4 text-sm leading-7 text-red-950 outline-none transition placeholder:text-red-300 focus:border-red-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-orange-200 bg-orange-50 p-3 text-sm leading-6 text-orange-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-orange-200 bg-orange-50 p-4",
+      loadedPdfTitle: "break-words font-black text-orange-900",
+      loadedPdfText: "mt-2 text-sm text-orange-800",
+      emptyBadge: "rounded-full border border-red-200 bg-red-50 px-4 py-2 text-sm font-black text-red-700",
+      messageInfo: "border-orange-200 bg-orange-50 text-orange-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    orangeDark: {
+      main: "min-h-screen bg-orange-950 text-white",
+      headerBorder: "border-orange-300/20",
+      brandBadge: "inline-flex rounded-full border border-amber-300/30 bg-amber-300/10 px-4 py-2 text-sm font-black text-amber-100",
+      heroTitle: "text-white",
+      heroText: "text-orange-100/80",
+      pill: "rounded-full border border-orange-300/20 bg-orange-300/10 px-4 py-2 text-orange-100",
+      privacyCard: "rounded-3xl border border-orange-300/20 bg-orange-900/50 p-5 text-sm leading-6 text-orange-100 shadow-2xl shadow-orange-950/30 lg:max-w-sm",
+      card: "rounded-3xl border border-orange-300/20 bg-orange-900/40 p-5 shadow-2xl shadow-orange-950/30",
+      panel: "min-h-[650px] rounded-3xl border border-orange-300/20 bg-orange-900/40 p-5 shadow-2xl shadow-orange-950/30 sm:p-7",
+      inner: "rounded-2xl border border-orange-300/20 bg-orange-950/60 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-orange-100/75",
+      softText: "text-orange-200/50",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-amber-300/40 bg-orange-950/70 px-5 py-10 text-center transition hover:border-amber-200 hover:bg-orange-800/40",
+      primaryButton: "rounded-2xl bg-amber-400 px-6 py-4 text-base font-black text-orange-950 shadow-lg shadow-amber-400/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-amber-400 px-5 py-4 text-base font-black text-orange-950 shadow-lg shadow-amber-400/20 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-orange-800 disabled:text-orange-400",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-400 px-5 py-4 text-base font-black text-orange-950 shadow-lg shadow-emerald-400/20 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:bg-orange-800 disabled:text-orange-400",
+      optionActive: "border-amber-300 bg-amber-400/20 text-amber-100",
+      optionInactive: "border-orange-300/20 bg-orange-950/60 text-orange-100 hover:border-amber-300/60",
+      questionCard: "rounded-2xl border border-orange-300/20 bg-orange-950/60 p-5",
+      answerDefault: "border-orange-300/20 bg-orange-950/60 text-orange-100 hover:border-amber-300/60",
+      answerCorrect: "border-emerald-300 bg-emerald-400/10 text-emerald-100",
+      answerWrong: "border-red-300 bg-red-400/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-orange-300/20 bg-orange-950/60 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-orange-300/40 focus:border-amber-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/10 p-3 text-sm leading-6 text-amber-100",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-300/20 bg-emerald-300/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-amber-300/20 bg-amber-300/10 px-4 py-2 text-sm font-black text-amber-100",
+      messageInfo: "border-amber-300/20 bg-amber-300/10 text-amber-100",
+      messageError: "border-red-300/20 bg-red-300/10 text-red-100",
+    },
+
+    orangeLight: {
+      main: "min-h-screen bg-orange-50 text-orange-950",
+      headerBorder: "border-orange-200",
+      brandBadge: "inline-flex rounded-full border border-orange-200 bg-white px-4 py-2 text-sm font-black text-orange-700 shadow-sm",
+      heroTitle: "text-orange-950",
+      heroText: "text-orange-900/80",
+      pill: "rounded-full border border-orange-200 bg-white px-4 py-2 text-orange-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-orange-200 bg-white p-5 text-sm leading-6 text-orange-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-orange-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-orange-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-orange-200 bg-orange-50 p-5",
+      cardTitle: "text-orange-950",
+      mutedText: "text-orange-900/70",
+      softText: "text-orange-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-orange-300 bg-orange-100 px-5 py-10 text-center transition hover:border-orange-500 hover:bg-orange-200",
+      primaryButton: "rounded-2xl bg-orange-500 px-6 py-4 text-base font-black text-white shadow-lg shadow-orange-500/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-orange-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-orange-500/20 transition hover:bg-orange-400 disabled:cursor-not-allowed disabled:bg-orange-200 disabled:text-orange-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-orange-200 disabled:text-orange-500",
+      optionActive: "border-orange-500 bg-orange-100 text-orange-950",
+      optionInactive: "border-orange-200 bg-white text-orange-900 hover:border-orange-300 hover:bg-orange-50",
+      questionCard: "rounded-2xl border border-orange-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-orange-200 bg-white text-orange-900 hover:border-orange-300 hover:bg-orange-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-orange-200 bg-white p-4 text-sm leading-7 text-orange-950 outline-none transition placeholder:text-orange-300 focus:border-orange-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-orange-200 bg-orange-50 px-4 py-2 text-sm font-black text-orange-700",
+      messageInfo: "border-amber-200 bg-amber-50 text-amber-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    pink: {
+      main: "min-h-screen bg-pink-50 text-pink-950",
+      headerBorder: "border-pink-200",
+      brandBadge: "inline-flex rounded-full border border-pink-200 bg-white px-4 py-2 text-sm font-black text-pink-700 shadow-sm",
+      heroTitle: "text-pink-950",
+      heroText: "text-pink-900/80",
+      pill: "rounded-full border border-pink-200 bg-white px-4 py-2 text-pink-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-pink-200 bg-white p-5 text-sm leading-6 text-pink-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-pink-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-pink-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-pink-200 bg-pink-50 p-5",
+      cardTitle: "text-pink-950",
+      mutedText: "text-pink-900/70",
+      softText: "text-pink-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-pink-300 bg-pink-100 px-5 py-10 text-center transition hover:border-pink-500 hover:bg-pink-200",
+      primaryButton: "rounded-2xl bg-pink-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-pink-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-pink-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-pink-600/20 transition hover:bg-pink-500 disabled:cursor-not-allowed disabled:bg-pink-200 disabled:text-pink-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-pink-200 disabled:text-pink-500",
+      optionActive: "border-pink-500 bg-pink-100 text-pink-950",
+      optionInactive: "border-pink-200 bg-white text-pink-900 hover:border-pink-300 hover:bg-pink-50",
+      questionCard: "rounded-2xl border border-pink-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-pink-200 bg-white text-pink-900 hover:border-pink-300 hover:bg-pink-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-pink-200 bg-white p-4 text-sm leading-7 text-pink-950 outline-none transition placeholder:text-pink-300 focus:border-pink-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-fuchsia-200 bg-fuchsia-50 p-3 text-sm leading-6 text-fuchsia-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-pink-200 bg-pink-50 px-4 py-2 text-sm font-black text-pink-700",
+      messageInfo: "border-pink-200 bg-pink-50 text-pink-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    lilac: {
+      main: "min-h-screen bg-violet-50 text-violet-950",
+      headerBorder: "border-violet-200",
+      brandBadge: "inline-flex rounded-full border border-violet-200 bg-white px-4 py-2 text-sm font-black text-violet-700 shadow-sm",
+      heroTitle: "text-violet-950",
+      heroText: "text-violet-900/80",
+      pill: "rounded-full border border-violet-200 bg-white px-4 py-2 text-violet-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-violet-200 bg-white p-5 text-sm leading-6 text-violet-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-violet-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-violet-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-violet-200 bg-violet-50 p-5",
+      cardTitle: "text-violet-950",
+      mutedText: "text-violet-900/70",
+      softText: "text-violet-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-violet-300 bg-violet-100 px-5 py-10 text-center transition hover:border-violet-500 hover:bg-violet-200",
+      primaryButton: "rounded-2xl bg-violet-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-violet-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-violet-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-violet-600/20 transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:bg-violet-200 disabled:text-violet-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-violet-200 disabled:text-violet-500",
+      optionActive: "border-violet-500 bg-violet-100 text-violet-950",
+      optionInactive: "border-violet-200 bg-white text-violet-900 hover:border-violet-300 hover:bg-violet-50",
+      questionCard: "rounded-2xl border border-violet-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-violet-200 bg-white text-violet-900 hover:border-violet-300 hover:bg-violet-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-violet-200 bg-white p-4 text-sm leading-7 text-violet-950 outline-none transition placeholder:text-violet-300 focus:border-violet-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-fuchsia-200 bg-fuchsia-50 p-3 text-sm leading-6 text-fuchsia-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-violet-200 bg-violet-50 px-4 py-2 text-sm font-black text-violet-700",
+      messageInfo: "border-violet-200 bg-violet-50 text-violet-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    grayDark: {
+      main: "min-h-screen bg-slate-900 text-white",
+      headerBorder: "border-slate-700",
+      brandBadge: "inline-flex rounded-full border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-black text-slate-100",
+      heroTitle: "text-white",
+      heroText: "text-slate-300",
+      pill: "rounded-full border border-slate-700 bg-slate-800 px-4 py-2 text-slate-200",
+      privacyCard: "rounded-3xl border border-slate-700 bg-slate-800 p-5 text-sm leading-6 text-slate-300 shadow-xl shadow-black/20 lg:max-w-sm",
+      card: "rounded-3xl border border-slate-700 bg-slate-800 p-5 shadow-xl shadow-black/20",
+      panel: "min-h-[650px] rounded-3xl border border-slate-700 bg-slate-800 p-5 shadow-xl shadow-black/20 sm:p-7",
+      inner: "rounded-2xl border border-slate-700 bg-slate-900 p-5",
+      cardTitle: "text-white",
+      mutedText: "text-slate-300",
+      softText: "text-slate-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-slate-600 bg-slate-900 px-5 py-10 text-center transition hover:border-slate-300 hover:bg-slate-700",
+      primaryButton: "rounded-2xl bg-slate-100 px-6 py-4 text-base font-black text-slate-950 shadow-lg shadow-white/10",
+      generateButton: "mt-6 w-full rounded-2xl bg-slate-100 px-5 py-4 text-base font-black text-slate-950 shadow-lg shadow-white/10 transition hover:bg-white disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-500",
+      optionActive: "border-slate-100 bg-slate-100 text-slate-950",
+      optionInactive: "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-400",
+      questionCard: "rounded-2xl border border-slate-700 bg-slate-900 p-5",
+      answerDefault: "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-400",
+      answerCorrect: "border-emerald-400 bg-emerald-500/10 text-emerald-100",
+      answerWrong: "border-red-400 bg-red-500/10 text-red-100",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-slate-700 bg-slate-900 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-slate-500 focus:border-slate-300 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-slate-600 bg-slate-900 p-3 text-sm leading-6 text-slate-200",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-100",
+      loadedPdfText: "mt-2 text-sm text-emerald-100/80",
+      emptyBadge: "rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-black text-slate-300",
+      messageInfo: "border-blue-400/20 bg-blue-400/10 text-blue-100",
+      messageError: "border-red-400/20 bg-red-400/10 text-red-100",
+    },
+
+    grayLight: {
+      main: "min-h-screen bg-gray-100 text-gray-950",
+      headerBorder: "border-gray-300",
+      brandBadge: "inline-flex rounded-full border border-gray-300 bg-white px-4 py-2 text-sm font-black text-gray-700 shadow-sm",
+      heroTitle: "text-gray-950",
+      heroText: "text-gray-700",
+      pill: "rounded-full border border-gray-300 bg-white px-4 py-2 text-gray-700 shadow-sm",
+      privacyCard: "rounded-3xl border border-gray-300 bg-white p-5 text-sm leading-6 text-gray-700 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-gray-300 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-gray-300 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-gray-300 bg-gray-50 p-5",
+      cardTitle: "text-gray-950",
+      mutedText: "text-gray-600",
+      softText: "text-gray-500",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-gray-400 bg-gray-50 px-5 py-10 text-center transition hover:border-gray-600 hover:bg-gray-100",
+      primaryButton: "rounded-2xl bg-gray-900 px-6 py-4 text-base font-black text-white shadow-lg shadow-gray-900/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-gray-900 px-5 py-4 text-base font-black text-white shadow-lg shadow-gray-900/20 transition hover:bg-gray-800 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-500",
+      optionActive: "border-gray-900 bg-gray-900 text-white",
+      optionInactive: "border-gray-300 bg-white text-gray-700 hover:border-gray-500 hover:bg-gray-50",
+      questionCard: "rounded-2xl border border-gray-300 bg-white p-5 shadow-sm",
+      answerDefault: "border-gray-300 bg-white text-gray-700 hover:border-gray-500 hover:bg-gray-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-gray-300 bg-white p-4 text-sm leading-7 text-gray-950 outline-none transition placeholder:text-gray-400 focus:border-gray-700 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-gray-300 bg-gray-50 p-3 text-sm leading-6 text-gray-700",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-gray-300 bg-white px-4 py-2 text-sm font-black text-gray-700",
+      messageInfo: "border-blue-200 bg-blue-50 text-blue-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    cyan: {
+      main: "min-h-screen bg-cyan-50 text-cyan-950",
+      headerBorder: "border-cyan-200",
+      brandBadge: "inline-flex rounded-full border border-cyan-200 bg-white px-4 py-2 text-sm font-black text-cyan-700 shadow-sm",
+      heroTitle: "text-cyan-950",
+      heroText: "text-cyan-900/80",
+      pill: "rounded-full border border-cyan-200 bg-white px-4 py-2 text-cyan-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-cyan-200 bg-white p-5 text-sm leading-6 text-cyan-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-cyan-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-cyan-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-cyan-200 bg-cyan-50 p-5",
+      cardTitle: "text-cyan-950",
+      mutedText: "text-cyan-900/70",
+      softText: "text-cyan-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-cyan-300 bg-cyan-100 px-5 py-10 text-center transition hover:border-cyan-500 hover:bg-cyan-200",
+      primaryButton: "rounded-2xl bg-cyan-600 px-6 py-4 text-base font-black text-white shadow-lg shadow-cyan-600/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-cyan-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-cyan-600/20 transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:bg-cyan-200 disabled:text-cyan-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-cyan-200 disabled:text-cyan-500",
+      optionActive: "border-cyan-500 bg-cyan-100 text-cyan-950",
+      optionInactive: "border-cyan-200 bg-white text-cyan-900 hover:border-cyan-300 hover:bg-cyan-50",
+      questionCard: "rounded-2xl border border-cyan-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-cyan-200 bg-white text-cyan-900 hover:border-cyan-300 hover:bg-cyan-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-cyan-200 bg-white p-4 text-sm leading-7 text-cyan-950 outline-none transition placeholder:text-cyan-300 focus:border-cyan-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-sky-200 bg-sky-50 p-3 text-sm leading-6 text-sky-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-cyan-200 bg-cyan-50 px-4 py-2 text-sm font-black text-cyan-700",
+      messageInfo: "border-cyan-200 bg-cyan-50 text-cyan-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
+
+    amber: {
+      main: "min-h-screen bg-amber-50 text-amber-950",
+      headerBorder: "border-amber-200",
+      brandBadge: "inline-flex rounded-full border border-amber-200 bg-white px-4 py-2 text-sm font-black text-amber-700 shadow-sm",
+      heroTitle: "text-amber-950",
+      heroText: "text-amber-900/80",
+      pill: "rounded-full border border-amber-200 bg-white px-4 py-2 text-amber-900 shadow-sm",
+      privacyCard: "rounded-3xl border border-amber-200 bg-white p-5 text-sm leading-6 text-amber-900 shadow-sm lg:max-w-sm",
+      card: "rounded-3xl border border-amber-200 bg-white p-5 shadow-sm",
+      panel: "min-h-[650px] rounded-3xl border border-amber-200 bg-white p-5 shadow-sm sm:p-7",
+      inner: "rounded-2xl border border-amber-200 bg-amber-50 p-5",
+      cardTitle: "text-amber-950",
+      mutedText: "text-amber-900/70",
+      softText: "text-amber-700/60",
+      uploadBox: "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-amber-300 bg-amber-100 px-5 py-10 text-center transition hover:border-amber-500 hover:bg-amber-200",
+      primaryButton: "rounded-2xl bg-amber-500 px-6 py-4 text-base font-black text-white shadow-lg shadow-amber-500/20",
+      generateButton: "mt-6 w-full rounded-2xl bg-amber-500 px-5 py-4 text-base font-black text-white shadow-lg shadow-amber-500/20 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:bg-amber-200 disabled:text-amber-500",
+      correctButton: "mt-6 w-full rounded-2xl bg-emerald-600 px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-amber-200 disabled:text-amber-500",
+      optionActive: "border-amber-500 bg-amber-100 text-amber-950",
+      optionInactive: "border-amber-200 bg-white text-amber-900 hover:border-amber-300 hover:bg-amber-50",
+      questionCard: "rounded-2xl border border-amber-200 bg-white p-5 shadow-sm",
+      answerDefault: "border-amber-200 bg-white text-amber-900 hover:border-amber-300 hover:bg-amber-50",
+      answerCorrect: "border-emerald-300 bg-emerald-50 text-emerald-900",
+      answerWrong: "border-red-300 bg-red-50 text-red-900",
+      textarea: "min-h-[170px] w-full rounded-2xl border border-amber-200 bg-white p-4 text-sm leading-7 text-amber-950 outline-none transition placeholder:text-amber-300 focus:border-amber-500 disabled:opacity-70",
+      infoBox: "mt-4 rounded-2xl border border-yellow-200 bg-yellow-50 p-3 text-sm leading-6 text-yellow-900",
+      loadedPdfBox: "mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4",
+      loadedPdfTitle: "break-words font-black text-emerald-900",
+      loadedPdfText: "mt-2 text-sm text-emerald-800",
+      emptyBadge: "rounded-full border border-amber-200 bg-amber-50 px-4 py-2 text-sm font-black text-amber-700",
+      messageInfo: "border-amber-200 bg-amber-50 text-amber-900",
+      messageError: "border-red-200 bg-red-50 text-red-900",
+    },
   };
 
-  const descargarExamenConSoluciones = () => {
-    descargarArchivoTexto(
-      obtenerContenidoExamen(true),
-      `studyflow-soluciones-${nombrePDF || "simulacro"}.txt`
-    );
-  };
+  const ACTIVE_THEME = "blueDark";
+  const theme = themes[ACTIVE_THEME];
 
-  const copiarResumen = async () => {
-    if (!resumen) return;
+    return (
+    <main className={theme.main}>
+      <section className="mx-auto flex min-h-screen w-full max-w-7xl flex-col px-5 py-8 sm:px-8 lg:px-10">
+        <header
+          className={`flex flex-col gap-8 border-b ${theme.headerBorder} pb-8 lg:flex-row lg:items-center lg:justify-between`}
+        >
+          <div>
+            <div className={theme.brandBadge}>StudyFlow AI</div>
 
-    try {
-      await navigator.clipboard.writeText(resumen);
-      setCopiado(true);
+            <h1
+              className={`mt-6 max-w-4xl text-4xl font-black tracking-tight ${theme.heroTitle} sm:text-6xl`}
+            >
+              Convierte tus apuntes en simulacros de examen
+            </h1>
 
-      setTimeout(() => {
-        setCopiado(false);
-      }, 2000);
-    } catch (error) {
-      console.error(error);
-      setMensaje("No se ha podido copiar el resumen.");
-    }
-  };
+            <p
+              className={`mt-5 max-w-3xl text-base leading-8 ${theme.heroText} sm:text-lg`}
+            >
+              Sube un PDF, genera preguntas tipo test, verdadero/falso, mixtas o
+              redactadas, responde como en un examen real y recibe corrección
+              automática.
+            </p>
 
-  const copiarResultado = async () => {
-    if (!examenCorregido) return;
-
-    const contenido = `
-Resultado StudyFlow AI
-
-Archivo: ${nombrePDF}
-Tipo: ${obtenerTituloSimulacro()}
-
-Nota: ${respuestasCorrectas}/${preguntas.length}
-Acierto: ${porcentajeNota}%
-Falladas: ${preguntas.length - respuestasCorrectas}
-
-Nivel: ${nivelResultado}
-${descripcionResultado}
-`;
-
-    try {
-      await navigator.clipboard.writeText(contenido.trim());
-      setResultadoCopiado(true);
-
-      setTimeout(() => {
-        setResultadoCopiado(false);
-      }, 2000);
-    } catch (error) {
-      console.error(error);
-      setMensaje("No se ha podido copiar el resultado.");
-    }
-  };
-
-  const borrarHistorial = () => {
-    setHistorial([]);
-    localStorage.removeItem("studyflow-historial");
-  };
-
-  const respuestasCorrectas = preguntas.filter(
-    (pregunta, index) => respuestasUsuario[index] === pregunta.respuesta
-  ).length;
-
-  const respuestasContestadas = respuestasUsuario.filter(Boolean).length;
-  const pdfValido = caracteres > 500;
-  const hayResultados = resumen || preguntas.length > 0;
-
-  const porcentajeProgreso =
-    preguntas.length > 0
-      ? Math.round((respuestasContestadas / preguntas.length) * 100)
-      : 0;
-
-  const porcentajeNota =
-    preguntas.length > 0
-      ? Math.round((respuestasCorrectas / preguntas.length) * 100)
-      : 0;
-
-  const preguntasFalladas = preguntas.filter(
-    (pregunta, index) => respuestasUsuario[index] !== pregunta.respuesta
-  );
-
-  const preguntasIncorrectas = preguntas.length - respuestasCorrectas;
-
-  const nivelResultado =
-    porcentajeNota >= 90
-      ? "Excelente"
-      : porcentajeNota >= 70
-      ? "Buen nivel"
-      : porcentajeNota >= 50
-      ? "Nivel medio"
-      : "Necesitas repasar";
-
-  const descripcionResultado =
-    porcentajeNota >= 90
-      ? `Has acertado ${respuestasCorrectas} de ${
-          preguntas.length
-        } preguntas. Dominas muy bien este contenido y estás cerca de un nivel de examen muy sólido. Aun así, revisa las ${preguntasIncorrectas} pregunta${
-          preguntasIncorrectas === 1 ? "" : "s"
-        } fallada${
-          preguntasIncorrectas === 1 ? "" : "s"
-        } para cerrar pequeños huecos antes del examen.`
-      : porcentajeNota >= 70
-      ? `Has acertado ${respuestasCorrectas} de ${preguntas.length} preguntas. Tienes una buena base y entiendes la mayoría del tema, pero todavía hay conceptos concretos que conviene reforzar. Repite las preguntas falladas y revisa sus explicaciones antes de generar un nuevo simulacro.`
-      : porcentajeNota >= 50
-      ? `Has acertado ${respuestasCorrectas} de ${preguntas.length} preguntas. Hay partes del contenido que ya controlas, pero todavía hay varios conceptos importantes que necesitas consolidar. Te conviene repasar el resumen, revisar cada fallo y repetir el simulacro después.`
-      : `Has acertado ${respuestasCorrectas} de ${preguntas.length} preguntas. Todavía necesitas repasar el tema con más calma antes de enfrentarte a un examen real. Empieza por las preguntas falladas, lee las explicaciones y vuelve a generar otro simulacro cuando hayas repasado.`;
-
-  return (
-    <main className="min-h-screen bg-gradient-to-br from-slate-950 via-blue-950 to-slate-900 text-white">
-      <section className="mx-auto flex min-h-screen w-full max-w-6xl flex-col px-6 py-10">
-        <nav className="mb-12 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-500 text-2xl shadow-lg shadow-blue-500/30">
-              🧪
-            </div>
-
-            <div>
-              <p className="text-lg font-bold">StudyFlow AI</p>
-              <p className="text-xs text-blue-200">
-                Simulador inteligente de exámenes
-              </p>
+            <div className="mt-6 flex flex-wrap gap-3 text-sm font-bold">
+              <span className={theme.pill}>Test automático</span>
+              <span className={theme.pill}>Corrección IA</span>
+              <span className={theme.pill}>Preguntas redactadas</span>
+              <span className={theme.pill}>
+                PDFs hasta {MAX_FILE_SIZE_MB} MB
+              </span>
             </div>
           </div>
 
-          <span className="rounded-full border border-blue-400/30 bg-white/10 px-4 py-2 text-sm text-blue-100 backdrop-blur">
-            Preparación con tus propios apuntes
-          </span>
-        </nav>
-
-        <div className="grid flex-1 items-center gap-10 lg:grid-cols-2">
-          <div>
-            <div className="mb-5 inline-flex rounded-full border border-emerald-400/30 bg-emerald-400/10 px-4 py-2 text-sm text-emerald-200">
-              Entrena antes del examen
-            </div>
-
-            <h1 className="mb-6 text-5xl font-black leading-tight tracking-tight md:text-6xl">
-              Convierte tus apuntes en un simulacro de examen.
-            </h1>
-
-            <p className="mb-8 max-w-xl text-lg leading-8 text-slate-300">
-              Sube un PDF, genera preguntas tipo test, verdadero/falso o un
-              simulacro mixto. Corrige tus respuestas, revisa tus fallos y
-              repite las preguntas que necesitas reforzar.
+          <div className={theme.privacyCard}>
+            <p className="font-black">Privacidad primero</p>
+            <p className="mt-2">
+              El PDF se procesa en tu navegador para extraer el texto. En esta
+              versión no guardamos tus apuntes en una base de datos.
             </p>
+          </div>
+        </header>
 
-            <div className="flex flex-col gap-4 sm:flex-row">
-              <label className="group cursor-pointer rounded-2xl bg-blue-500 px-7 py-4 text-center font-bold text-white shadow-xl shadow-blue-500/30 transition hover:-translate-y-1 hover:bg-blue-400">
-                {procesandoPDF ? "Procesando documento..." : "Subir PDF"}
+        <div className="grid flex-1 gap-6 py-8 lg:grid-cols-[390px_1fr]">
+          <aside className="space-y-6">
+            <section className={theme.card}>
+              <h2 className={`text-xl font-black ${theme.cardTitle}`}>
+                1. Sube tu PDF
+              </h2>
+
+              <p className={`mt-2 text-sm leading-6 ${theme.mutedText}`}>
+                Elige un tema, capítulo o bloque de apuntes. Funciona mejor con
+                PDFs donde el texto se puede seleccionar.
+              </p>
+
+              <label className={theme.uploadBox}>
+                <span className={theme.primaryButton}>
+                  {cargandoPDF ? "Leyendo PDF..." : "Subir PDF"}
+                </span>
+
+                <span className={`mt-4 text-sm font-semibold ${theme.mutedText}`}>
+                  Arrastra o selecciona un archivo
+                </span>
+
+                <span className={`mt-2 text-xs ${theme.softText}`}>
+                  Máximo {MAX_FILE_SIZE_MB} MB
+                </span>
 
                 <input
-                  ref={fileInputRef}
                   type="file"
-                  accept=".pdf"
+                  accept="application/pdf"
                   className="hidden"
                   onChange={seleccionarPDF}
-                  disabled={procesandoPDF}
+                  disabled={cargandoPDF || generando || corrigiendoDesarrollo}
                 />
               </label>
 
-              {(nombrePDF || hayResultados) && (
-                <button
-                  onClick={resetear}
-                  className="rounded-2xl border border-white/20 bg-white/10 px-7 py-4 font-bold text-white backdrop-blur transition hover:bg-white/20"
-                >
-                  Nuevo PDF
-                </button>
-              )}
-            </div>
+              {archivo && infoPDF && (
+                <div className={theme.loadedPdfBox}>
+                  <p className={theme.loadedPdfTitle}>{archivo.name}</p>
 
-            <div className="mt-8 grid gap-3 text-sm text-slate-300 sm:grid-cols-3">
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                <p className="text-2xl">01</p>
-                <p className="mt-2 font-semibold text-white">
-                  Sube tus apuntes
-                </p>
-                <p className="mt-1">Usa un PDF con texto seleccionable.</p>
-              </div>
+                  <p className={theme.loadedPdfText}>
+                    {infoPDF.paginas} páginas ·{" "}
+                    {infoPDF.caracteresUsados.toLocaleString("es-ES")}{" "}
+                    caracteres usados
+                  </p>
 
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                <p className="text-2xl">02</p>
-                <p className="mt-2 font-semibold text-white">Elige formato</p>
-                <p className="mt-1">Test, verdadero/falso o mixto.</p>
-              </div>
-
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                <p className="text-2xl">03</p>
-                <p className="mt-2 font-semibold text-white">
-                  Practica y mejora
-                </p>
-                <p className="mt-1">Corrige y repite tus fallos.</p>
-              </div>
-            </div>
-
-            <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 text-sm leading-6 text-slate-300">
-              <p className="font-bold text-white">Privacidad</p>
-              <p className="mt-2">
-                Tus documentos se procesan en tu navegador para extraer el
-                texto. En esta versión no guardamos tus PDFs ni tus apuntes en
-                una base de datos. El historial se guarda solo en tu navegador.
-              </p>
-            </div>
-          </div>
-
-          <div
-            ref={panelDocumentoRef}
-            className="scroll-mt-8 rounded-3xl border border-white/10 bg-white/10 p-6 shadow-2xl backdrop-blur"
-          >
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-xl font-bold">Crear simulacro</h2>
-              <span className="rounded-full bg-blue-500/20 px-3 py-1 text-xs text-blue-100">
-                PDF
-              </span>
-            </div>
-
-            {!nombrePDF && !procesandoPDF && (
-              <div className="flex min-h-80 flex-col items-center justify-center rounded-2xl border border-dashed border-white/20 bg-slate-950/40 p-8 text-center">
-                <p className="text-6xl">📄</p>
-                <p className="mt-4 text-xl font-bold">Sube tu documento</p>
-                <p className="mt-2 text-slate-400">
-                  Selecciona un PDF para generar un simulacro.
-                </p>
-              </div>
-            )}
-
-            {procesandoPDF && (
-              <div className="flex min-h-80 flex-col items-center justify-center rounded-2xl border border-white/10 bg-slate-950/40 p-8 text-center">
-                <div className="mb-5 h-12 w-12 animate-spin rounded-full border-4 border-blue-300 border-t-transparent" />
-                <p className="text-xl font-bold">Analizando documento...</p>
-                <p className="mt-2 text-slate-400">
-                  Estamos preparando el contenido para crear tu simulacro.
-                </p>
-              </div>
-            )}
-
-            {nombrePDF && !procesandoPDF && (
-              <div className="space-y-5">
-                <div className="rounded-2xl border border-white/10 bg-slate-950/40 p-5">
-                  <p className="text-sm text-slate-400">Documento</p>
-                  <p className="mt-2 break-words font-bold">{nombrePDF}</p>
-
-                  {paginas > 0 && (
-                    <p className="mt-3 text-sm text-slate-300">
-                      {paginas} páginas detectadas
+                  {infoPDF.textoRecortado && (
+                    <p className="mt-2 text-xs leading-5 text-yellow-600">
+                      El documento es largo. Se ha usado una parte del texto
+                      para mantener el simulacro estable.
                     </p>
                   )}
                 </div>
+              )}
+            </section>
 
-                {mensaje && (
-                  <div
-                    className={`rounded-2xl border p-4 ${
-                      pdfValido
-                        ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-100"
-                        : "border-yellow-400/30 bg-yellow-400/10 text-yellow-100"
-                    }`}
-                  >
-                    {pdfValido ? "Documento listo." : "Revisión necesaria."}{" "}
-                    {mensaje}
-                  </div>
-                )}
+            <section className={theme.card}>
+              <h2 className={`text-xl font-black ${theme.cardTitle}`}>
+                2. Configura el simulacro
+              </h2>
 
-                {pdfValido && (
-                  <div className="space-y-5">
-                    <div>
-                      <p className="mb-3 text-sm font-semibold text-slate-300">
-                        Número de preguntas
-                      </p>
+              <div className="mt-5">
+                <label className={`text-sm font-black ${theme.mutedText}`}>
+                  Tipo de preguntas
+                </label>
 
-                      <div className="grid grid-cols-5 gap-2">
-                        {[10, 20, 25, 30, 50].map((numero) => (
-                          <button
-                            key={numero}
-                            onClick={() => setCantidadPreguntas(numero)}
-                            className={`rounded-xl px-3 py-3 text-sm font-bold transition ${
-                              cantidadPreguntas === numero
-                                ? "bg-emerald-500 text-white shadow-lg shadow-emerald-500/20"
-                                : "bg-white/10 text-slate-200 hover:bg-white/20"
-                            }`}
-                          >
-                            {numero}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div>
-                      <p className="mb-3 text-sm font-semibold text-slate-300">
-                        Tipo de simulacro
-                      </p>
-
-                      <div className="grid gap-2 sm:grid-cols-3">
-                        <button
-                          onClick={() => setTipoPregunta("test")}
-                          className={`rounded-xl px-4 py-3 text-sm font-bold transition ${
-                            tipoPregunta === "test"
-                              ? "bg-blue-500 text-white shadow-lg shadow-blue-500/20"
-                              : "bg-white/10 text-slate-200 hover:bg-white/20"
-                          }`}
-                        >
-                          Tipo test
-                        </button>
-
-                        <button
-                          onClick={() => setTipoPregunta("verdadero_falso")}
-                          className={`rounded-xl px-4 py-3 text-sm font-bold transition ${
-                            tipoPregunta === "verdadero_falso"
-                              ? "bg-blue-500 text-white shadow-lg shadow-blue-500/20"
-                              : "bg-white/10 text-slate-200 hover:bg-white/20"
-                          }`}
-                        >
-                          Verdadero / Falso
-                        </button>
-
-                        <button
-                          onClick={() => setTipoPregunta("mixto")}
-                          className={`rounded-xl px-4 py-3 text-sm font-bold transition ${
-                            tipoPregunta === "mixto"
-                              ? "bg-blue-500 text-white shadow-lg shadow-blue-500/20"
-                              : "bg-white/10 text-slate-200 hover:bg-white/20"
-                          }`}
-                        >
-                          Mixto
-                        </button>
-                      </div>
-                    </div>
-
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {[
+                    {
+                      label: "Test",
+                      value: "test",
+                      description: "4 opciones",
+                    },
+                    {
+                      label: "V/F",
+                      value: "verdadero_falso",
+                      description: "Verdadero/Falso",
+                    },
+                    {
+                      label: "Mixto",
+                      value: "mixto",
+                      description: "Test + V/F + redactar",
+                    },
+                    {
+                      label: "Redactar",
+                      value: "desarrollo",
+                      description: "Respuesta larga",
+                    },
+                  ].map((opcion) => (
                     <button
-                      onClick={generarContenido}
-                      disabled={generando}
-                      className="w-full rounded-2xl bg-emerald-500 px-6 py-4 font-black text-white shadow-xl shadow-emerald-500/20 transition hover:-translate-y-1 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-gray-500"
+                      key={opcion.value}
+                      type="button"
+                      onClick={() => {
+                        const nuevoTipo = opcion.value as TipoPregunta;
+                        setTipoPregunta(nuevoTipo);
+                        setCantidadPreguntas(
+                          nuevoTipo === "desarrollo" ? 3 : 10
+                        );
+                      }}
+                      className={`rounded-2xl border p-3 text-left transition ${
+                        tipoPregunta === opcion.value
+                          ? theme.optionActive
+                          : theme.optionInactive
+                      }`}
                     >
-                      {generando
-                        ? "Creando simulacro..."
-                        : `Crear simulacro de ${cantidadPreguntas} preguntas`}
+                      <span className="block text-sm font-black">
+                        {opcion.label}
+                      </span>
+                      <span className="mt-1 block text-xs opacity-70">
+                        {opcion.description}
+                      </span>
                     </button>
-                  </div>
-                )}
-
-                {!pdfValido && paginas > 0 && (
-                  <div className="rounded-2xl border border-yellow-400/20 bg-yellow-400/10 p-4 text-sm text-yellow-100">
-                    No se ha detectado suficiente texto útil. Prueba con un PDF
-                    donde el texto se pueda seleccionar.
-                  </div>
-                )}
+                  ))}
+                </div>
               </div>
-            )}
-          </div>
-        </div>
 
-        {historial.length > 0 && (
-          <section className="mt-10 rounded-3xl border border-white/10 bg-white/10 p-8 backdrop-blur">
-            <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-              <div>
-                <h2 className="text-2xl font-black">Últimos simulacros</h2>
-                <p className="mt-1 text-sm text-slate-300">
-                  Historial guardado solo en este navegador.
-                </p>
+              <div className="mt-5">
+                <label className={`text-sm font-black ${theme.mutedText}`}>
+                  Número de preguntas
+                </label>
+
+                <div className="mt-3 grid grid-cols-5 gap-2">
+                  {opcionesCantidad.map((cantidad) => (
+                    <button
+                      key={cantidad}
+                      type="button"
+                      onClick={() => setCantidadPreguntas(cantidad)}
+                      className={`rounded-xl border px-3 py-3 text-sm font-black transition ${
+                        cantidadPreguntas === cantidad
+                          ? theme.optionActive
+                          : theme.optionInactive
+                      }`}
+                    >
+                      {cantidad}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <button
-                onClick={borrarHistorial}
-                className="rounded-2xl border border-white/20 bg-white/10 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/20"
+                type="button"
+                onClick={generarSimulacro}
+                disabled={!infoPDF || generando || cargandoPDF}
+                className={theme.generateButton}
               >
-                Borrar historial
+                {generando ? "Generando..." : "Generar simulacro"}
               </button>
-            </div>
 
-            <div className="grid gap-3 md:grid-cols-2">
-              {historial.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-2xl border border-white/10 bg-slate-950/40 p-5"
-                >
-                  <p className="break-words font-bold">{item.archivo}</p>
-                  <p className="mt-1 text-sm text-slate-400">{item.fecha}</p>
+              {tipoPregunta === "mixto" && (
+                <p className={theme.infoBox}>
+                  El modo mixto combina preguntas tipo test, verdadero/falso y
+                  algunas preguntas redactadas.
+                </p>
+              )}
 
-                  <div className="mt-4 grid grid-cols-3 gap-3 text-sm">
-                    <div>
-                      <p className="text-slate-400">Tipo</p>
-                      <p className="font-semibold text-white">{item.tipo}</p>
-                    </div>
+              {tipoPregunta === "desarrollo" && (
+                <p className={theme.infoBox}>
+                  En modo redactar, la IA corregirá tus respuestas con nota,
+                  puntos acertados, puntos faltantes y respuesta ideal.
+                </p>
+              )}
+            </section>
 
-                    <div>
-                      <p className="text-slate-400">Nota</p>
-                      <p className="font-semibold text-white">
-                        {item.correctas}/{item.preguntas}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-slate-400">Acierto</p>
-                      <p className="font-semibold text-white">
-                        {item.porcentaje}%
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {generando && (
-          <section className="mt-10 rounded-3xl border border-white/10 bg-white/10 p-8 text-center backdrop-blur">
-            <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-emerald-300 border-t-transparent" />
-            <p className="text-xl font-bold">Creando tu simulacro...</p>
-            <p className="mt-2 text-slate-300">
-              Generando resumen y preguntas con IA.
-            </p>
-          </section>
-        )}
-
-        {hayResultados && (
-          <section ref={resultadosRef} className="scroll-mt-8">
-            {resumen && (
-              <section className="mt-10 rounded-3xl border border-white/10 bg-white/10 p-8 backdrop-blur">
-                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                  <div>
-                    <h2 className="text-2xl font-black">
-                      Resumen del documento
-                    </h2>
-                    <p className="mt-1 text-sm text-slate-300">
-                      Puedes abrirlo para repasar antes o después del simulacro.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <button
-                      onClick={() => setResumenAbierto(!resumenAbierto)}
-                      className="rounded-2xl bg-blue-500 px-4 py-2 text-sm font-bold text-white transition hover:bg-blue-400"
-                    >
-                      {resumenAbierto ? "Ocultar resumen" : "Ver resumen"}
-                    </button>
-
-                    <button
-                      onClick={copiarResumen}
-                      className="rounded-2xl border border-white/20 bg-white/10 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/20"
-                    >
-                      {copiado ? "Copiado" : "Copiar resumen"}
-                    </button>
-                  </div>
-                </div>
-
-                {resumenAbierto && (
-                  <p className="mt-6 whitespace-pre-wrap leading-8 text-slate-200">
-                    {resumen}
-                  </p>
-                )}
+            {(mensaje || error) && (
+              <section
+                className={`rounded-3xl border p-5 text-sm leading-6 ${
+                  error ? theme.messageError : theme.messageInfo
+                }`}
+              >
+                {error || mensaje}
               </section>
             )}
+          </aside>
 
-            {preguntas.length > 0 && (
-              <section className="mb-16 mt-8 rounded-3xl border border-white/10 bg-white/10 p-8 backdrop-blur">
-                <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-center">
+          <section className={theme.panel}>
+            {!resultado && (
+              <div className="flex h-full min-h-[550px] flex-col items-center justify-center text-center">
+                <div className={theme.emptyBadge}>Listo para practicar</div>
+
+                <h2
+                  className={`mt-6 max-w-xl text-3xl font-black ${theme.cardTitle} sm:text-4xl`}
+                >
+                  Sube un PDF y genera tu primer examen
+                </h2>
+
+                <p
+                  className={`mt-4 max-w-lg text-sm leading-7 ${theme.mutedText} sm:text-base`}
+                >
+                  Aquí aparecerá el resumen, las preguntas, las respuestas y la
+                  corrección del simulacro.
+                </p>
+              </div>
+            )}
+
+            {resultado && (
+              <div>
+                <div
+                  className={`flex flex-col gap-4 border-b ${theme.headerBorder} pb-6 md:flex-row md:items-start md:justify-between`}
+                >
                   <div>
-                    <h2 className="text-2xl font-black">
-                      {obtenerTituloSimulacro()}
-                    </h2>
-                    <p className="mt-1 text-sm text-slate-300">
-                      Responde las preguntas, corrige el examen y revisa tus
-                      fallos debajo de cada pregunta.
+                    <p className={`text-sm font-black uppercase tracking-[0.25em] ${theme.mutedText}`}>
+                      Simulacro generado
                     </p>
+
+                    <h2 className={`mt-3 text-3xl font-black ${theme.cardTitle}`}>
+                      {preguntas.length} preguntas
+                    </h2>
+
+                    {resultado.aviso && (
+                      <p className="mt-2 text-sm text-yellow-500">
+                        {resultado.aviso}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="flex flex-wrap gap-2">
                     <button
-                      onClick={descargarExamenSinSoluciones}
-                      className="rounded-2xl border border-white/20 bg-white/10 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/20"
+                      type="button"
+                      onClick={descargarExamen}
+                      className={`rounded-xl border px-4 py-2 text-sm font-black transition ${theme.optionInactive}`}
                     >
                       Descargar examen
                     </button>
 
                     <button
-                      onClick={descargarExamenConSoluciones}
-                      className="rounded-2xl border border-white/20 bg-white/10 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/20"
+                      type="button"
+                      onClick={descargarSoluciones}
+                      className={`rounded-xl border px-4 py-2 text-sm font-black transition ${theme.optionInactive}`}
                     >
                       Descargar soluciones
                     </button>
-
-                    <div className="flex gap-2 rounded-2xl bg-slate-950/40 p-2">
-                      <button
-                        onClick={() => {
-                          setModo("examen");
-                          setExamenCorregido(false);
-                          setRespuestasUsuario(
-                            Array(preguntas.length).fill("")
-                          );
-                        }}
-                        className={`rounded-xl px-4 py-2 text-sm font-bold transition ${
-                          modo === "examen"
-                            ? "bg-emerald-500 text-white"
-                            : "text-slate-300 hover:bg-white/10"
-                        }`}
-                      >
-                        Modo examen
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setModo("estudio");
-                          setExamenCorregido(false);
-                        }}
-                        className={`rounded-xl px-4 py-2 text-sm font-bold transition ${
-                          modo === "estudio"
-                            ? "bg-blue-500 text-white"
-                            : "text-slate-300 hover:bg-white/10"
-                        }`}
-                      >
-                        Ver respuestas
-                      </button>
-                    </div>
                   </div>
                 </div>
 
-                {modo === "examen" && (
-                  <div className="mb-6 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-5">
-                    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <section className={`mt-6 ${theme.inner}`}>
+                  <h3 className={`text-lg font-black ${theme.cardTitle}`}>
+                    Resumen del tema
+                  </h3>
+                  <p className={`mt-3 whitespace-pre-line text-sm leading-7 ${theme.mutedText}`}>
+                    {resultado.resumen}
+                  </p>
+
+                  {palabrasClave.length > 0 && (
+                    <div className="mt-5 flex flex-wrap gap-2">
+                      {palabrasClave.map((palabra) => (
+                        <span key={palabra} className={theme.pill}>
+                          {palabra}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {corregido && (
+                  <section className="mt-6 rounded-2xl border border-emerald-300 bg-emerald-50 p-5 text-emerald-950">
+                    <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                       <div>
-                        <p className="font-bold text-emerald-100">
-                          Modo examen activado
+                        <p className="text-lg font-black">Resultado</p>
+
+                        <p className="mt-2 text-4xl font-black">
+                          {notaFinal !== null ? `${notaFinal}/10` : "Corregido"}
                         </p>
 
-                        <p className="mt-2 text-sm text-emerald-100/80">
-                          Contestadas: {respuestasContestadas}/
-                          {preguntas.length}. Cuando termines, pulsa “Corregir
-                          examen”.
-                        </p>
+                        {tipoPregunta === "mixto" && (
+                          <div className="mt-4 rounded-2xl border border-emerald-200 bg-white p-4 text-sm leading-6 text-emerald-900">
+                            <p className="font-black text-slate-950">
+                              Rúbrica del modo mixto
+                            </p>
+
+                            <p className="mt-2">
+                              Las preguntas tipo test y verdadero/falso valen{" "}
+                              <span className="font-black">1 punto bruto</span>{" "}
+                              cada una.
+                            </p>
+
+                            <p>
+                              Las preguntas redactadas valen{" "}
+                              <span className="font-black">2 puntos brutos</span>{" "}
+                              cada una porque requieren explicar la respuesta.
+                            </p>
+
+                            <p className="mt-2">
+                              En este simulacro hay{" "}
+                              <span className="font-black">
+                                {puntosExamenMixto.numeroObjetivas}
+                              </span>{" "}
+                              preguntas objetivas y{" "}
+                              <span className="font-black">
+                                {puntosExamenMixto.numeroDesarrollo}
+                              </span>{" "}
+                              redactadas. Total:{" "}
+                              <span className="font-black">
+                                {puntosExamenMixto.puntosMaximosTotales}
+                              </span>{" "}
+                              puntos brutos, convertidos a nota sobre 10.
+                            </p>
+                          </div>
+                        )}
+
+                        {porcentajeObjetivo !== null && (
+                          <p className="mt-3 text-sm text-emerald-800">
+                            Objetivas: {respuestasCorrectas}/
+                            {preguntasObjetivas.length} correctas ·{" "}
+                            {porcentajeObjetivo}% acierto
+                          </p>
+                        )}
+
+                        {notaDesarrolloMedia !== null && (
+                          <p className="mt-2 text-sm text-emerald-800">
+                            Redactadas: nota media {notaDesarrolloMedia}/10
+                          </p>
+                        )}
                       </div>
 
-                      <p className="text-sm font-bold text-emerald-100">
-                        {porcentajeProgreso}% completado
-                      </p>
+                      <div className="rounded-2xl border border-emerald-200 bg-white p-4">
+                        <p className="font-black">{nivelResultado}</p>
+
+                        <p className="mt-2 max-w-md text-sm leading-6 text-emerald-800">
+                          {descripcionResultado}
+                        </p>
+                      </div>
                     </div>
 
-                    <div className="mt-4 h-3 overflow-hidden rounded-full bg-slate-950/50">
-                      <div
-                        className="h-full rounded-full bg-emerald-400 transition-all"
-                        style={{ width: `${porcentajeProgreso}%` }}
-                      />
-                    </div>
-
-                    {examenCorregido && (
-                      <div
-                        ref={notaRef}
-                        className="mt-5 scroll-mt-8 rounded-2xl border border-white/10 bg-slate-950/50 p-5"
-                      >
-                        <p className="text-sm font-semibold uppercase tracking-wide text-slate-400">
-                          Resultado del simulacro
+                    {temasDebiles.length > 0 && (
+                      <div className="mt-5 rounded-2xl border border-yellow-200 bg-yellow-50 p-4">
+                        <p className="text-lg font-black text-yellow-900">
+                          Puntos débiles detectados
                         </p>
 
-                        <div className="mt-3 grid gap-4 sm:grid-cols-3">
-                          <div className="rounded-2xl bg-white/10 p-4">
-                            <p className="text-sm text-slate-300">Nota</p>
-                            <p className="mt-1 text-3xl font-black">
-                              {respuestasCorrectas}/{preguntas.length}
-                            </p>
-                          </div>
+                        <p className="mt-2 text-sm leading-6 text-yellow-800">
+                          Estos son los conceptos que más te conviene repasar:
+                        </p>
 
-                          <div className="rounded-2xl bg-white/10 p-4">
-                            <p className="text-sm text-slate-300">Acierto</p>
-                            <p className="mt-1 text-3xl font-black">
-                              {porcentajeNota}%
-                            </p>
-                          </div>
-
-                          <div className="rounded-2xl bg-white/10 p-4">
-                            <p className="text-sm text-slate-300">Falladas</p>
-                            <p className="mt-1 text-3xl font-black">
-                              {preguntasIncorrectas}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="mt-5 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4">
-                          <p className="text-lg font-black text-emerald-100">
-                            {nivelResultado}
-                          </p>
-                          <p className="mt-2 text-sm leading-6 text-emerald-100/80">
-                            {descripcionResultado}
-                          </p>
-                        </div>
-
-                        <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-                          <button
-                            onClick={copiarResultado}
-                            className="rounded-xl bg-blue-500 px-4 py-3 text-sm font-bold text-white transition hover:bg-blue-400"
-                          >
-                            {resultadoCopiado
-                              ? "Resultado copiado"
-                              : "Copiar resultado"}
-                          </button>
-
-                          {preguntasFalladas.length > 0 && (
-                            <button
-                              onClick={repetirFalladas}
-                              className="rounded-xl bg-red-500 px-4 py-3 text-sm font-bold text-white transition hover:bg-red-400"
+                        <div className="mt-4 flex flex-wrap gap-2">
+                          {temasDebiles.map((tema) => (
+                            <span
+                              key={tema}
+                              className="rounded-full border border-yellow-200 bg-white px-3 py-1 text-sm font-semibold text-yellow-900"
                             >
-                              Repetir preguntas falladas
-                            </button>
-                          )}
+                              {tema}
+                            </span>
+                          ))}
                         </div>
                       </div>
                     )}
-                  </div>
+
+                    <div className="mt-5 flex flex-wrap gap-3">
+                      {preguntasFalladas.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={repetirFalladas}
+                          className="rounded-xl bg-yellow-400 px-4 py-3 text-sm font-black text-slate-950 hover:bg-yellow-300"
+                        >
+                          Repetir falladas
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={repetirMismasPreguntas}
+                        className="rounded-xl border border-emerald-200 bg-white px-4 py-3 text-sm font-black text-emerald-900 hover:bg-emerald-50"
+                      >
+                        Repetir mismas
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={nuevoSimulacro}
+                        disabled={generando}
+                        className="rounded-xl bg-blue-600 px-4 py-3 text-sm font-black text-white hover:bg-blue-500 disabled:bg-slate-300 disabled:text-slate-500"
+                      >
+                        Nuevo simulacro
+                      </button>
+                    </div>
+                  </section>
                 )}
 
-                <div className="space-y-5">
+                <section className="mt-6 space-y-5">
                   {preguntas.map((pregunta, index) => {
-                    const respuestaUsuario = respuestasUsuario[index];
-                    const sinResponder = !respuestaUsuario;
+                    const respuestaUsuario = respuestas[index];
+
                     const esCorrecta =
+                      pregunta.tipo !== "desarrollo" &&
+                      corregido &&
                       respuestaUsuario === pregunta.respuesta;
 
+                    const esIncorrecta =
+                      pregunta.tipo !== "desarrollo" &&
+                      corregido &&
+                      respuestaUsuario !== pregunta.respuesta;
+
+                    const correccionDesarrollo = correccionesDesarrollo[index];
+
                     return (
-                      <div
-                        key={index}
-                        className="rounded-2xl border border-white/10 bg-slate-950/40 p-5"
+                      <article
+                        key={`${pregunta.pregunta}-${index}`}
+                        className={theme.questionCard}
                       >
-                        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                          <h3 className="font-bold">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <h3
+                            className={`text-lg font-black leading-7 ${theme.cardTitle}`}
+                          >
                             {index + 1}. {pregunta.pregunta}
                           </h3>
 
-                          <span className="w-fit rounded-full border border-white/10 bg-white/10 px-3 py-1 text-xs font-bold text-slate-200">
-                            {pregunta.tipo === "verdadero_falso"
-                              ? "Verdadero / Falso"
-                              : "Tipo test"}
+                          <span
+                            className={`w-fit rounded-full px-3 py-1 text-xs font-black uppercase tracking-wide ${
+                              pregunta.tipo === "desarrollo"
+                                ? "bg-purple-100 text-purple-800"
+                                : pregunta.tipo === "test"
+                                ? "bg-blue-100 text-blue-800"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {pregunta.tipo === "desarrollo"
+                              ? "Redactar"
+                              : pregunta.tipo === "test"
+                              ? "Test"
+                              : "Verdadero/Falso"}
                           </span>
                         </div>
 
-                        <ul className="space-y-2">
-                          {pregunta.opciones.map((opcion, i) => {
-                            const seleccionada =
-                              respuestasUsuario[index] === opcion;
-                            const opcionCorrecta =
-                              opcion === pregunta.respuesta;
+                        {pregunta.tipo === "desarrollo" ? (
+                          <div className="mt-5">
+                            <textarea
+                              value={respuestaUsuario ?? ""}
+                              onChange={(event) =>
+                                responderPregunta(index, event.target.value)
+                              }
+                              disabled={corregido || corrigiendoDesarrollo}
+                              placeholder="Escribe aquí tu respuesta..."
+                              className={theme.textarea}
+                            />
 
-                            let estilos =
-                              "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10";
+                            {!corregido && (
+                              <p className={`mt-2 text-xs ${theme.softText}`}>
+                                Responde como en un examen real: define,
+                                explica y menciona los puntos clave.
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mt-5 grid gap-3">
+                            {pregunta.opciones.map((opcion) => {
+                              const seleccionada = respuestaUsuario === opcion;
+                              const correcta = pregunta.respuesta === opcion;
 
-                            if (modo === "examen" && seleccionada) {
-                              estilos =
-                                "border-blue-400/40 bg-blue-500/20 text-blue-100";
-                            }
+                              let clase = theme.answerDefault;
 
-                            if (
-                              modo === "examen" &&
-                              examenCorregido &&
-                              opcionCorrecta
-                            ) {
-                              estilos =
-                                "border-emerald-400/40 bg-emerald-500/20 text-emerald-100";
-                            }
+                              if (corregido && correcta) {
+                                clase = theme.answerCorrect;
+                              }
 
-                            if (
-                              modo === "examen" &&
-                              examenCorregido &&
-                              seleccionada &&
-                              !opcionCorrecta
-                            ) {
-                              estilos =
-                                "border-red-400/40 bg-red-500/20 text-red-100";
-                            }
+                              if (corregido && seleccionada && !correcta) {
+                                clase = theme.answerWrong;
+                              }
 
-                            if (modo === "estudio" && opcionCorrecta) {
-                              estilos =
-                                "border-emerald-400/40 bg-emerald-500/20 text-emerald-100";
-                            }
+                              if (!corregido && seleccionada) {
+                                clase = theme.optionActive;
+                              }
 
-                            return (
-                              <li key={i}>
+                              return (
                                 <button
+                                  key={opcion}
+                                  type="button"
                                   onClick={() =>
-                                    seleccionarRespuesta(index, opcion)
+                                    responderPregunta(index, opcion)
                                   }
-                                  disabled={
-                                    modo === "estudio" || examenCorregido
-                                  }
-                                  className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${estilos}`}
+                                  disabled={corregido}
+                                  className={`rounded-2xl border px-4 py-3 text-left text-sm font-semibold transition ${clase}`}
                                 >
-                                  {String.fromCharCode(65 + i)}. {opcion}
+                                  {opcion}
                                 </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
+                              );
+                            })}
+                          </div>
+                        )}
 
-                        {modo === "examen" && examenCorregido && (
+                        {corregido && pregunta.tipo !== "desarrollo" && (
                           <div
-                            className={`mt-4 rounded-xl border p-4 ${
+                            className={`mt-5 rounded-2xl border p-4 ${
                               esCorrecta
-                                ? "border-emerald-400/30 bg-emerald-400/10"
-                                : sinResponder
-                                ? "border-yellow-400/30 bg-yellow-400/10"
-                                : "border-red-400/30 bg-red-400/10"
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                                : esIncorrecta
+                                ? "border-red-300 bg-red-50 text-red-900"
+                                : "border-slate-200 bg-slate-50 text-slate-900"
                             }`}
                           >
-                            <p
-                              className={`font-bold ${
-                                esCorrecta
-                                  ? "text-emerald-100"
-                                  : sinResponder
-                                  ? "text-yellow-100"
-                                  : "text-red-100"
-                              }`}
-                            >
-                              {esCorrecta
-                                ? "Correcta"
-                                : sinResponder
-                                ? "Sin responder"
-                                : "Incorrecta"}
+                            <p className="font-black">
+                              {esCorrecta ? "Correcta" : "Incorrecta"}
                             </p>
 
-                            <p className="mt-3 text-sm text-slate-200">
-                              Tu respuesta:{" "}
-                              <span className="font-semibold">
-                                {respuestaUsuario ||
-                                  "No seleccionaste ninguna opción"}
-                              </span>
-                            </p>
-
-                            <p className="mt-2 text-sm text-emerald-100">
+                            <p className="mt-2 text-sm leading-6">
                               Respuesta correcta:{" "}
-                              <span className="font-semibold">
+                              <span className="font-bold">
                                 {pregunta.respuesta}
                               </span>
                             </p>
 
-                            <p className="mt-3 text-sm leading-6 text-slate-300">
-                              Explicación: {pregunta.explicacion}
+                            <p className="mt-2 text-sm leading-6">
+                              {pregunta.explicacion}
                             </p>
                           </div>
                         )}
 
-                        {modo === "estudio" && (
-                          <div className="mt-4 rounded-xl border border-emerald-400/30 bg-emerald-400/10 p-4">
-                            <p className="text-sm font-semibold text-emerald-200">
-                              Respuesta correcta: {pregunta.respuesta}
-                            </p>
+                        {corregido &&
+                          pregunta.tipo === "desarrollo" &&
+                          correccionDesarrollo && (
+                            <div className="mt-5 rounded-2xl border border-purple-200 bg-purple-50 p-4 text-purple-900">
+                              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                <p className="text-lg font-black">
+                                  Corrección IA
+                                </p>
 
-                            <p className="mt-3 text-sm leading-6 text-slate-300">
-                              Explicación: {pregunta.explicacion}
-                            </p>
-                          </div>
-                        )}
-                      </div>
+                                <p className="rounded-full bg-purple-600 px-4 py-2 text-sm font-black text-white">
+                                  {correccionDesarrollo.nota}/10
+                                </p>
+                              </div>
+
+                              <p className="mt-4 text-sm leading-7">
+                                {correccionDesarrollo.feedback}
+                              </p>
+
+                              {correccionDesarrollo.puntosAcertados.length >
+                                0 && (
+                                <div className="mt-4">
+                                  <p className="font-bold text-emerald-900">
+                                    Has acertado:
+                                  </p>
+
+                                  <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-emerald-800">
+                                    {correccionDesarrollo.puntosAcertados.map(
+                                      (punto) => (
+                                        <li key={punto}>{punto}</li>
+                                      )
+                                    )}
+                                  </ul>
+                                </div>
+                              )}
+
+                              {correccionDesarrollo.puntosFaltantes.length >
+                                0 && (
+                                <div className="mt-4">
+                                  <p className="font-bold text-yellow-900">
+                                    Te ha faltado:
+                                  </p>
+
+                                  <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-yellow-800">
+                                    {correccionDesarrollo.puntosFaltantes.map(
+                                      (punto) => (
+                                        <li key={punto}>{punto}</li>
+                                      )
+                                    )}
+                                  </ul>
+                                </div>
+                              )}
+
+                              <div className="mt-4 rounded-2xl border border-purple-200 bg-white p-4">
+                                <p className="font-bold text-slate-950">
+                                  Respuesta ideal
+                                </p>
+
+                                <p className="mt-2 whitespace-pre-line text-sm leading-7 text-slate-700">
+                                  {correccionDesarrollo.respuestaIdeal ||
+                                    pregunta.respuesta}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+                      </article>
                     );
                   })}
-                </div>
+                </section>
 
-                {modo === "examen" && (
-                  <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-                    {!examenCorregido ? (
-                      <>
-                        <button
-                          onClick={corregirExamen}
-                          className="flex-1 rounded-2xl bg-emerald-500 px-6 py-4 font-black text-white transition hover:bg-emerald-400"
-                        >
-                          Corregir examen
-                        </button>
-
-                        <button
-                          onClick={repetirSimulacroCompleto}
-                          className="flex-1 rounded-2xl border border-white/20 bg-white/10 px-6 py-4 font-black text-white transition hover:bg-white/20"
-                        >
-                          Repetir simulacro completo
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          onClick={generarContenido}
-                          disabled={generando}
-                          className="flex-1 rounded-2xl bg-blue-500 px-6 py-4 font-black text-white transition hover:bg-blue-400 disabled:cursor-not-allowed disabled:bg-gray-500"
-                        >
-                          {generando
-                            ? "Generando nuevo simulacro..."
-                            : "Nuevo simulacro con otras preguntas"}
-                        </button>
-
-                        <button
-                          onClick={repetirSimulacroCompleto}
-                          className="flex-1 rounded-2xl border border-white/20 bg-white/10 px-6 py-4 font-black text-white transition hover:bg-white/20"
-                        >
-                          Repetir mismas preguntas
-                        </button>
-                      </>
-                    )}
-                  </div>
+                {!corregido && (
+                  <button
+                    type="button"
+                    onClick={corregirSimulacro}
+                    disabled={corrigiendoDesarrollo}
+                    className={theme.correctButton}
+                  >
+                    {corrigiendoDesarrollo
+                      ? "Corrigiendo respuestas..."
+                      : "Corregir simulacro"}
+                  </button>
                 )}
-              </section>
+              </div>
             )}
           </section>
-        )}
+        </div>
       </section>
     </main>
   );

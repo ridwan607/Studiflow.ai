@@ -2,14 +2,16 @@ import { GoogleGenAI } from "@google/genai";
 
 export const runtime = "nodejs";
 
-type TipoPregunta = "test" | "verdadero_falso" | "mixto";
+type TipoPregunta = "test" | "verdadero_falso" | "mixto" | "desarrollo";
 
 type Pregunta = {
-  tipo: "test" | "verdadero_falso";
+  tipo: "test" | "verdadero_falso" | "desarrollo";
   pregunta: string;
   opciones: string[];
   respuesta: string;
   explicacion: string;
+  puntosClave?: string[];
+  criteriosCorreccion?: string[];
 };
 
 type RespuestaGemini = {
@@ -21,7 +23,7 @@ type RespuestaGemini = {
 const MAX_TEXT_LENGTH = 120000;
 const CHUNK_SIZE = 12000;
 const CHUNK_OVERLAP = 600;
-const MAX_OUTPUT_TOKENS = 8000;
+const MAX_OUTPUT_TOKENS = 12000;
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -59,28 +61,25 @@ function extraerJson(texto: string) {
 }
 
 function validarPregunta(pregunta: Pregunta) {
-  if (!pregunta.pregunta || typeof pregunta.pregunta !== "string") {
+  if (!pregunta.pregunta || typeof pregunta.pregunta !== "string") return false;
+  if (!pregunta.respuesta || typeof pregunta.respuesta !== "string") return false;
+  if (!pregunta.explicacion || typeof pregunta.explicacion !== "string") return false;
+
+  if (
+    pregunta.tipo !== "test" &&
+    pregunta.tipo !== "verdadero_falso" &&
+    pregunta.tipo !== "desarrollo"
+  ) {
     return false;
   }
 
   if (!Array.isArray(pregunta.opciones)) {
-    return false;
+    pregunta.opciones = [];
   }
 
-  if (!pregunta.respuesta || typeof pregunta.respuesta !== "string") {
-    return false;
-  }
-
-  if (!pregunta.explicacion || typeof pregunta.explicacion !== "string") {
-    return false;
-  }
-
-  if (pregunta.tipo !== "test" && pregunta.tipo !== "verdadero_falso") {
-    return false;
-  }
-
-  if (pregunta.tipo === "test" && pregunta.opciones.length !== 4) {
-    return false;
+  if (pregunta.tipo === "test") {
+    if (pregunta.opciones.length !== 4) return false;
+    if (!pregunta.opciones.includes(pregunta.respuesta)) return false;
   }
 
   if (pregunta.tipo === "verdadero_falso") {
@@ -89,13 +88,20 @@ function validarPregunta(pregunta: Pregunta) {
       pregunta.opciones.includes("Verdadero") &&
       pregunta.opciones.includes("Falso");
 
-    if (!opcionesValidas) {
-      return false;
-    }
+    if (!opcionesValidas) return false;
+    if (!pregunta.opciones.includes(pregunta.respuesta)) return false;
   }
 
-  if (!pregunta.opciones.includes(pregunta.respuesta)) {
-    return false;
+  if (pregunta.tipo === "desarrollo") {
+    pregunta.opciones = [];
+
+    if (!Array.isArray(pregunta.puntosClave)) {
+      pregunta.puntosClave = [];
+    }
+
+    if (!Array.isArray(pregunta.criteriosCorreccion)) {
+      pregunta.criteriosCorreccion = [];
+    }
   }
 
   return true;
@@ -129,7 +135,6 @@ function validarRespuestaGemini(data: RespuestaGemini) {
 
 function dividirEnChunks(texto: string) {
   const chunks: string[] = [];
-
   let inicio = 0;
 
   while (inicio < texto.length) {
@@ -140,9 +145,7 @@ function dividirEnChunks(texto: string) {
       chunks.push(chunk);
     }
 
-    if (fin >= texto.length) {
-      break;
-    }
+    if (fin >= texto.length) break;
 
     inicio = Math.max(fin - CHUNK_OVERLAP, inicio + 1);
   }
@@ -150,15 +153,26 @@ function dividirEnChunks(texto: string) {
   return chunks;
 }
 
-function calcularMaxChunks(cantidadPreguntas: number) {
+function calcularMaxChunks(cantidadPreguntas: number, tipoPregunta: TipoPregunta) {
+  if (tipoPregunta === "desarrollo") {
+    if (cantidadPreguntas <= 3) return 2;
+    if (cantidadPreguntas <= 5) return 3;
+    return 4;
+  }
+
   if (cantidadPreguntas <= 10) return 4;
   if (cantidadPreguntas <= 20) return 5;
   if (cantidadPreguntas <= 30) return 6;
+
   return 8;
 }
 
-function seleccionarChunksRepartidos(chunks: string[], cantidadPreguntas: number) {
-  const maxChunks = calcularMaxChunks(cantidadPreguntas);
+function seleccionarChunksRepartidos(
+  chunks: string[],
+  cantidadPreguntas: number,
+  tipoPregunta: TipoPregunta
+) {
+  const maxChunks = calcularMaxChunks(cantidadPreguntas, tipoPregunta);
 
   if (chunks.length <= maxChunks) {
     return chunks.map((contenido, index) => ({
@@ -207,9 +221,7 @@ function eliminarPreguntasDuplicadas(preguntas: Pregunta[]) {
   for (const pregunta of preguntas) {
     const clave = normalizar(pregunta.pregunta);
 
-    if (vistas.has(clave)) {
-      continue;
-    }
+    if (vistas.has(clave)) continue;
 
     vistas.add(clave);
     resultado.push(pregunta);
@@ -225,13 +237,9 @@ function combinarResumenes(resumenes: string[], chunksUsados: number) {
 
   const resumenBase = resumenesLimpios.slice(0, 5).join("\n\n");
 
-  if (!resumenBase) {
-    return "Resumen no disponible.";
-  }
+  if (!resumenBase) return "Resumen no disponible.";
 
-  if (chunksUsados <= 1) {
-    return resumenBase;
-  }
+  if (chunksUsados <= 1) return resumenBase;
 
   return `Resumen generado a partir de ${chunksUsados} bloques repartidos por el documento:\n\n${resumenBase}`;
 }
@@ -254,139 +262,125 @@ function crearPromptChunk(params: {
   } = params;
 
   return `
-Eres un profesor universitario experto en crear simulacros de examen a partir de apuntes de clase.
+Eres un profesor universitario experto en crear simulacros de examen a partir de apuntes.
 
-Tu objetivo es generar preguntas útiles para que un estudiante pueda practicar antes de un examen real.
+Devuelve SOLO JSON válido.
+No uses markdown.
+No añadas texto antes ni después del JSON.
+El idioma debe ser español.
 
-IMPORTANTE:
-Estás trabajando solo con una parte del documento completo.
+Estás trabajando con la parte ${numeroParte} de ${totalPartes} del documento.
 
-PARTE ACTUAL:
-${numeroParte} de ${totalPartes}
+Tipo solicitado: ${tipoPregunta}
+Número de preguntas para esta parte: ${cantidadPreguntas}
+Variación: ${variacion}
 
-Debes basarte EXCLUSIVAMENTE en el contenido de esta parte del documento. No inventes datos, conceptos, ejemplos, definiciones, comandos ni detalles que no aparezcan en esta parte.
-
-TIPO DE SIMULACRO SOLICITADO:
-${tipoPregunta}
-
-NÚMERO DE PREGUNTAS PARA ESTA PARTE:
-${cantidadPreguntas}
-
-VARIACIÓN DEL SIMULACRO:
-${variacion}
-
-Usa esta variación para crear preguntas distintas si se genera otro simulacro sobre el mismo documento.
-
-REGLAS GENERALES:
-- Devuelve SOLO JSON válido.
-- No uses markdown.
-- No añadas texto antes ni después del JSON.
-- El idioma debe ser español.
+Reglas generales:
+- Basa todo exclusivamente en el texto recibido.
+- No inventes datos.
+- No preguntes por páginas, autores, pies de página, títulos decorativos o URLs.
+- Prioriza conceptos importantes de examen.
+- Evita preguntas triviales.
 - No repitas preguntas.
-- No repitas la misma idea con palabras distintas.
-- No hagas preguntas triviales si hay conceptos más importantes disponibles.
-- No preguntes por números de página, autores, títulos decorativos, referencias, URLs o texto de pie de página.
-- No preguntes por frases sin importancia.
-- Prioriza conceptos que podrían aparecer en un examen universitario.
-- Prioriza definiciones, diferencias entre conceptos, pasos de configuración, efectos de una acción, restricciones, excepciones, ventajas, riesgos, comandos importantes y consecuencias prácticas.
-- Si el texto contiene comandos, parámetros o nombres técnicos importantes, puedes preguntar por ellos.
-- Si hay listas importantes, puedes preguntar por los elementos de la lista.
-- Si hay excepciones o matices, conviértelos en preguntas.
-- Evita preguntas demasiado fáciles cuando puedas hacer una pregunta más útil.
-- Evita formular todas las preguntas empezando por "Según el documento".
-- Varía la redacción de las preguntas.
-- Las preguntas deben sonar como preguntas reales de examen, no como frases generadas automáticamente.
+- Las explicaciones deben ser claras, docentes y breves.
 
-NIVELES DE PREGUNTA:
-Mezcla estos tipos cuando sea posible:
-1. Memoria: recordar un concepto, comando, parámetro o elemento clave.
-2. Comprensión: distinguir entre conceptos parecidos.
-3. Aplicación: elegir qué opción sería correcta en una situación práctica.
-4. Excepción o matiz: detectar una afirmación falsa, una limitación o una condición especial.
+Reglas para test:
+- tipo: "test"
+- opciones: exactamente 4 opciones.
+- respuesta: debe coincidir exactamente con una opción.
+- Solo una opción correcta.
 
-REGLAS PARA PREGUNTAS TIPO TEST:
-- Cada pregunta tipo test debe tener exactamente 4 opciones.
-- Solo una opción debe ser correcta.
-- La respuesta correcta debe coincidir exactamente con una de las opciones.
-- Las opciones incorrectas deben ser creíbles y relacionadas con el tema.
-- No uses opciones absurdas, de broma o claramente fuera de contexto.
-- No uses opciones como "Todas las anteriores" o "Ninguna de las anteriores".
-- Las opciones deben tener una longitud parecida cuando sea posible.
-- Evita que la opción correcta sea siempre la más larga.
-- Evita repetir siempre la misma posición de la respuesta correcta.
-- Si preguntas por comandos, parámetros o nombres técnicos, las opciones incorrectas deben parecer alternativas técnicas plausibles.
+Reglas para verdadero/falso:
+- tipo: "verdadero_falso"
+- opciones: ["Verdadero", "Falso"]
+- respuesta: "Verdadero" o "Falso".
 
-REGLAS PARA VERDADERO/FALSO:
-- Las preguntas de verdadero/falso deben tener exactamente estas opciones: ["Verdadero", "Falso"].
-- La respuesta debe ser exactamente "Verdadero" o "Falso".
-- No hagas afirmaciones demasiado evidentes.
-- Algunas afirmaciones falsas deben ser falsas por un detalle concreto, no por ser absurdas.
-- Mezcla afirmaciones verdaderas y falsas.
-- Las afirmaciones deben evaluar comprensión, excepciones o consecuencias.
+Reglas para desarrollo:
+- tipo: "desarrollo"
+- opciones: []
+- La pregunta debe pedir explicar, comparar, justificar, describir un proceso o aplicar un concepto.
+- No hagas preguntas que se respondan con una palabra.
+- No hagas preguntas demasiado abiertas como "habla sobre el tema".
+- respuesta: respuesta ideal redactada.
+- explicacion: qué se esperaba que explicara el estudiante.
+- puntosClave: entre 3 y 6 puntos clave.
+- criteriosCorreccion: entre 3 y 6 criterios de corrección.
+- Las respuestas ideales deben ser claras, pero no excesivamente largas.
 
-REGLAS PARA SIMULACRO MIXTO:
-- Si el tipo solicitado es "mixto", mezcla preguntas tipo test y verdadero/falso.
-- Intenta que haya una distribución equilibrada.
-- No agrupes todas las preguntas test al principio y todas las verdadero/falso al final.
+Reglas específicas según el tipo solicitado:
+- Si el tipo solicitado es "test", genera SOLO preguntas tipo test.
+- Si el tipo solicitado es "verdadero_falso", genera SOLO preguntas de verdadero/falso.
+- Si el tipo solicitado es "desarrollo", genera SOLO preguntas de desarrollo.
+- Si el tipo solicitado es "mixto", mezcla preguntas tipo test, verdadero/falso y desarrollo.
+- En modo mixto, aproximadamente un 20% de preguntas deben ser de desarrollo.
+- En modo mixto, no generes más de 10 preguntas de desarrollo en total.
+- En modo mixto, no agrupes todas las preguntas de un tipo juntas: mézclalas.
 
-REGLAS PARA EL RESUMEN:
-- El resumen debe explicar las ideas principales de esta parte.
-- No debe limitarse a copiar frases.
-- Debe servir para repasar.
-- Redáctalo como si un profesor explicara el tema a un estudiante.
-
-REGLAS PARA LAS EXPLICACIONES:
-- La explicación debe sonar como una explicación de profesor.
-- No repitas siempre frases como "El documento dice", "Según el documento" o "La respuesta se extrae del documento".
-- Explica por qué la respuesta es correcta.
-- Si la pregunta es de verdadero/falso y la respuesta es "Falso", explica cuál es el error concreto de la afirmación.
-- Si hay una confusión habitual entre conceptos, aclárala.
-- Si hay una excepción, condición o matiz, destácalo.
-- La explicación debe ser breve pero útil: entre 1 y 3 frases.
-- No inventes información adicional.
-- No des una explicación genérica.
-- No digas simplemente "porque aparece en el texto".
-- Usa un tono claro, docente y directo.
-
-CALIDAD MÍNIMA:
-Antes de responder, revisa mentalmente que:
-- El JSON es válido.
-- Hay exactamente el número de preguntas solicitado, salvo que esta parte no tenga suficiente contenido.
-- Las preguntas no están repetidas.
-- Cada pregunta tiene respuesta.
-- Cada respuesta coincide exactamente con una opción.
-- Cada explicación ayuda a entender el concepto.
-- No has inventado contenido fuera del texto recibido.
-
-FORMATO EXACTO DEL JSON:
+Formato obligatorio:
 {
-  "resumen": "Resumen claro de esta parte, redactado como explicación docente.",
-  "palabrasClave": ["concepto1", "concepto2", "concepto3", "concepto4", "concepto5"],
+  "resumen": "Resumen claro de esta parte.",
+  "palabrasClave": ["concepto1", "concepto2", "concepto3"],
   "preguntas": [
     {
       "tipo": "test",
       "pregunta": "Texto de la pregunta",
       "opciones": ["Opción A", "Opción B", "Opción C", "Opción D"],
       "respuesta": "Opción correcta exacta",
-      "explicacion": "Explicación breve, clara y docente."
+      "explicacion": "Explicación breve.",
+      "puntosClave": [],
+      "criteriosCorreccion": []
     },
     {
       "tipo": "verdadero_falso",
       "pregunta": "Texto de la afirmación",
       "opciones": ["Verdadero", "Falso"],
-      "respuesta": "Falso",
-      "explicacion": "Explicación breve indicando el error concreto o el matiz importante."
+      "respuesta": "Verdadero",
+      "explicacion": "Explicación breve.",
+      "puntosClave": [],
+      "criteriosCorreccion": []
+    },
+    {
+      "tipo": "desarrollo",
+      "pregunta": "Pregunta de desarrollo",
+      "opciones": [],
+      "respuesta": "Respuesta ideal redactada.",
+      "explicacion": "Qué se esperaba que explicara el estudiante.",
+      "puntosClave": ["Punto clave 1", "Punto clave 2", "Punto clave 3"],
+      "criteriosCorreccion": ["Criterio 1", "Criterio 2", "Criterio 3"]
     }
   ]
 }
 
-TEXTO DE ESTA PARTE:
+Texto:
 ${textoChunk}
 `;
 }
 
-async function llamarGemini(prompt: string) {
-  const modelos = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+function crearPromptRepararJson(textoRoto: string) {
+  return `
+Convierte el siguiente contenido en JSON válido.
+
+Reglas:
+- Devuelve SOLO JSON válido.
+- No uses markdown.
+- No añadas explicaciones.
+- Mantén la estructura:
+{
+  "resumen": "...",
+  "palabrasClave": ["..."],
+  "preguntas": [...]
+}
+- Arregla comillas, comas, corchetes y llaves.
+- No inventes preguntas nuevas.
+- Si un campo falta, rellénalo con un valor breve coherente.
+
+Contenido a reparar:
+${textoRoto.slice(0, 30000)}
+`;
+}
+
+async function llamarGemini(prompt: string, temperature = 0.35) {
+  const modelos = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
 
   let ultimoError = "";
 
@@ -396,8 +390,9 @@ async function llamarGemini(prompt: string) {
         model: modelo,
         contents: prompt,
         config: {
-          temperature: 0.55,
+          temperature,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
+          responseMimeType: "application/json",
         },
       });
 
@@ -418,6 +413,21 @@ async function llamarGemini(prompt: string) {
     ultimoError ||
       "Gemini no ha devuelto contenido. Prueba de nuevo en unos minutos."
   );
+}
+
+async function parsearRespuestaGemini(textoRespuesta: string) {
+  try {
+    const jsonTexto = extraerJson(textoRespuesta);
+    return JSON.parse(jsonTexto) as RespuestaGemini;
+  } catch (error) {
+    console.error("JSON MAL FORMADO. INTENTANDO REPARAR:", error);
+
+    const promptReparacion = crearPromptRepararJson(textoRespuesta);
+    const textoReparado = await llamarGemini(promptReparacion, 0.1);
+    const jsonReparado = extraerJson(textoReparado);
+
+    return JSON.parse(jsonReparado) as RespuestaGemini;
+  }
 }
 
 export async function POST(request: Request) {
@@ -443,12 +453,18 @@ export async function POST(request: Request) {
     const tipoPregunta: TipoPregunta =
       tipoPreguntaBody === "verdadero_falso" ||
       tipoPreguntaBody === "mixto" ||
-      tipoPreguntaBody === "test"
+      tipoPreguntaBody === "test" ||
+      tipoPreguntaBody === "desarrollo"
         ? tipoPreguntaBody
         : "test";
 
-    const cantidadValida = [10, 20, 25, 30, 50].includes(cantidadPreguntas)
+    const cantidadesValidas =
+      tipoPregunta === "desarrollo" ? [3, 5, 10] : [10, 20, 25, 30, 50];
+
+    const cantidadValida = cantidadesValidas.includes(cantidadPreguntas)
       ? cantidadPreguntas
+      : tipoPregunta === "desarrollo"
+      ? 3
       : 10;
 
     if (!texto || typeof texto !== "string") {
@@ -473,7 +489,8 @@ export async function POST(request: Request) {
     const chunks = dividirEnChunks(textoLimpio);
     const chunksSeleccionados = seleccionarChunksRepartidos(
       chunks,
-      cantidadValida
+      cantidadValida,
+      tipoPregunta
     );
 
     const distribucion = distribuirPreguntas(
@@ -499,8 +516,7 @@ export async function POST(request: Request) {
       });
 
       const textoRespuesta = await llamarGemini(prompt);
-      const jsonTexto = extraerJson(textoRespuesta);
-      const data = JSON.parse(jsonTexto) as RespuestaGemini;
+      const data = await parsearRespuestaGemini(textoRespuesta);
       const respuestaValidada = validarRespuestaGemini(data);
 
       todosLosResumenes.push(respuestaValidada.resumen);
