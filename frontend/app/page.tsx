@@ -1853,7 +1853,7 @@ export default function Home() {
                     conocimiento general.
                   </p>
 
-                  <div className={theme.warningBox}>
+                  <div className="mt-4 rounded-2xl border border-amber-300/30 bg-amber-300/10 p-3 text-sm leading-6 text-amber-100">
                     Aviso: al no subir apuntes, el examen no se ajustará a tu
                     temario exacto. Para máxima precisión usa el modo PDF.
                   </div>
@@ -1867,7 +1867,7 @@ export default function Home() {
                       value={temaLibre}
                       onChange={(event) => setTemaLibre(event.target.value)}
                       placeholder="Ej: Seguridad en Oracle, redes TCP/IP, álgebra lineal..."
-                      className={`mt-3 ${theme.input}`}
+                      className={`mt-3 ${themes.input}`}
                       disabled={generando || corrigiendoDesarrollo}
                     />
                   </div>
@@ -1927,7 +1927,7 @@ export default function Home() {
                         setInstruccionesTema(event.target.value)
                       }
                       placeholder="Ej: céntrate en roles, privilegios, auditoría y perfiles..."
-                      className={`mt-3 min-h-[110px] ${theme.input}`}
+                      className={`mt-3 min-h-[110px] ${themes.input}`}
                       disabled={generando || corrigiendoDesarrollo}
                     />
                   </div>
