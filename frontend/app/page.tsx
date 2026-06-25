@@ -1866,7 +1866,7 @@ export default function Home() {
                     <input
                       value={temaLibre}
                       onChange={(event) => setTemaLibre(event.target.value)}
-                      placeholder="Ej: Seguridad en Oracle, redes TCP/IP, álgebra lineal..."
+                      placeholder="Ej: Seguridad en Red, álgebra lineal..."
                       className={`mt-3 ${themes.input}`}
                       disabled={generando || corrigiendoDesarrollo}
                     />
@@ -1926,7 +1926,7 @@ export default function Home() {
                       onChange={(event) =>
                         setInstruccionesTema(event.target.value)
                       }
-                      placeholder="Ej: céntrate en roles, privilegios, auditoría y perfiles..."
+                      placeholder="Ej: céntrate en roles, privilegios, ecuaciones racionales, verbos irregulares..."
                       className={`mt-3 min-h-[110px] ${themes.input}`}
                       disabled={generando || corrigiendoDesarrollo}
                     />
