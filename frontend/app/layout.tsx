@@ -27,6 +27,14 @@ export const metadata: Metadata = {
     "preguntas tipo test",
     "corregir respuestas redactadas",
     "IA para estudiar",
+    "exámenes para estudiar",
+    "repasar exámenes",
+    "test para repasar",
+    "test para estudiar",
+    "preguntas de desarrollo",
+    "preguntas abiertas",
+    "respuestas redactadas",
+    "corregir respuestas con IA",
   ],
   openGraph: {
     title: "StudyFlow AI - Simulacros de examen con tus apuntes",
@@ -49,6 +57,9 @@ export const metadata: Metadata = {
   robots: {
     index: true,
     follow: true,
+  },
+   verification: {
+    google: "<meta name="google-site-verification" content="ryUWajNGTydXsq2tHPZh_QXUqxD1Co3pyyIvaOHmdLE" />",
   },
 };
 
