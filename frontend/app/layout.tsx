@@ -44,12 +44,21 @@ export const metadata: Metadata = {
     siteName: "StudyFlow AI",
     type: "website",
     locale: "es_ES",
+    images: [
+      {
+        url: "/og.png",
+        width: 1200,
+        height: 630,
+        alt: "StudyFlow AI - Simulacros de examen con IA",
+      },
+    ],
   },
   twitter: {
     card: "summary_large_image",
     title: "StudyFlow AI - Simulacros de examen con tus apuntes",
     description:
       "Sube un PDF y practica con preguntas tipo test, V/F, mixtas y redactadas.",
+    images: ["/og.png"],
   },
   alternates: {
     canonical: "https://studiflow-ai.vercel.app/",

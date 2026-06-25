@@ -1053,6 +1053,11 @@ export default function Home() {
           <section className={theme.panel}>
             {!resultado && (
               <div className="flex h-full min-h-[550px] flex-col items-center justify-center text-center">
+                {error && (
+                  <div className="mb-6 w-full max-w-lg rounded-2xl border border-red-300/30 bg-red-400/10 p-5 text-sm leading-6 text-red-100">
+                    {error}
+                  </div>
+                )}
                 <div className={theme.emptyBadge}>
                   {modoCreacion === "pdf"
                     ? "Listo para practicar con PDF"

@@ -1,0 +1,45 @@
+<svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="bg-grad" cx="85%" cy="10%" r="60%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="100%" stop-color="#0B1433"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="#0B1433"/>
+  <rect width="1200" height="630" fill="url(#bg-grad)"/>
+
+  <circle cx="180" cy="460" r="320" fill="#2F80FF" fill-opacity="0.06"/>
+  <circle cx="1060" cy="140" r="250" fill="#21D4A2" fill-opacity="0.05"/>
+
+  <!-- Logo -->
+  <rect x="72" y="72" width="108" height="108" rx="24" fill="#2F80FF"/>
+  <polygon points="97,155 180,155 138.5,85" fill="white"/>
+
+  <!-- Nombre y subtítulo -->
+  <text x="204" y="112" font-family="Arial, sans-serif" font-size="46" font-weight="900" fill="white">StudyFlow AI</text>
+  <text x="204" y="150" font-family="Arial, sans-serif" font-size="22" fill="#93C5FD">Simulador inteligente de exámenes</text>
+
+  <!-- Título principal -->
+  <text x="72" y="295" font-family="Arial, sans-serif" font-size="62" font-weight="900" fill="white">Convierte tus apuntes</text>
+  <text x="72" y="370" font-family="Arial, sans-serif" font-size="62" font-weight="900" fill="white">en un simulacro de examen.</text>
+
+  <!-- Subtítulo -->
+  <text x="72" y="430" font-family="Arial, sans-serif" font-size="26" fill="#93C5FD">Sube un PDF · genera preguntas · corrige con IA</text>
+
+  <!-- Pills -->
+  <rect x="72" y="468" width="168" height="52" rx="26" fill="#2F80FF" fill-opacity="0.25"/>
+  <text x="156" y="500" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#93C5FD" text-anchor="middle">PDF o tema</text>
+
+  <rect x="256" y="468" width="140" height="52" rx="26" fill="#2F80FF" fill-opacity="0.25"/>
+  <text x="326" y="500" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#93C5FD" text-anchor="middle">Test auto</text>
+
+  <rect x="412" y="468" width="188" height="52" rx="26" fill="#21D4A2" fill-opacity="0.2"/>
+  <text x="506" y="500" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#6EE7C7" text-anchor="middle">Corrección IA</text>
+
+  <rect x="616" y="468" width="234" height="52" rx="26" fill="#2F80FF" fill-opacity="0.25"/>
+  <text x="733" y="500" font-family="Arial, sans-serif" font-size="20" font-weight="700" fill="#93C5FD" text-anchor="middle">Preguntas redactadas</text>
+
+  <!-- URL -->
+  <text x="1128" y="598" font-family="Arial, sans-serif" font-size="20" fill="#4B6CB7" text-anchor="end">studiflow-ai.vercel.app</text>
+</svg>
