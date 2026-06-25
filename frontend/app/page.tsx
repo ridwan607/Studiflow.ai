@@ -1176,9 +1176,185 @@ export default function Home() {
       messageInfo: "border-amber-200 bg-amber-50 text-amber-900",
       messageError: "border-red-200 bg-red-50 text-red-900",
     },
+      studyflowClean: {
+  main: "min-h-screen bg-[#F8FAFC] text-[#020617]",
+
+  headerBorder: "border-[#DDE7F3]",
+
+  brandBadge:
+    "inline-flex rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-sm font-black text-[#2563EB]",
+
+  heroTitle: "text-[#020617]",
+
+  heroText: "text-[#0F274A]",
+
+  pill:
+    "rounded-full border border-[#D7E3F2] bg-white px-4 py-2 text-[#0F274A] shadow-sm",
+
+  privacyCard:
+    "rounded-3xl border border-[#BFDBFE] bg-[#EFF6FF] p-5 text-sm leading-6 text-[#1E3A5F] shadow-sm lg:max-w-sm",
+
+  card:
+    "rounded-3xl border border-[#DDE7F3] bg-white p-5 shadow-sm",
+
+  panel:
+    "min-h-[650px] rounded-3xl border border-[#DDE7F3] bg-white p-5 shadow-sm sm:p-7",
+
+  inner:
+    "rounded-2xl border border-[#DDE7F3] bg-[#F8FAFC] p-5",
+
+  cardTitle: "text-[#020617]",
+
+  mutedText: "text-[#64748B]",
+
+  softText: "text-[#94A3B8]",
+
+  uploadBox:
+    "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-[#93C5FD] bg-[#EFF6FF] px-5 py-10 text-center transition hover:border-[#2563EB] hover:bg-[#DBEAFE]",
+
+  primaryButton:
+    "rounded-2xl bg-[#2563EB] px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-[#1D4ED8]",
+
+  generateButton:
+    "mt-6 w-full rounded-2xl bg-[#2563EB] px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+
+  correctButton:
+    "mt-6 w-full rounded-2xl bg-[#059669] px-5 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/20 transition hover:bg-[#047857] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500",
+
+  optionActive:
+    "border-[#2563EB] bg-[#EFF6FF] text-[#1E3A8A]",
+
+  optionInactive:
+    "border-[#DDE7F3] bg-white text-[#334155] hover:border-[#93C5FD] hover:bg-[#EFF6FF]",
+
+  questionCard:
+    "rounded-2xl border border-[#DDE7F3] bg-white p-5 shadow-sm",
+
+  answerDefault:
+    "border-[#DDE7F3] bg-white text-[#334155] hover:border-[#93C5FD] hover:bg-[#EFF6FF]",
+
+  answerCorrect:
+    "border-[#86EFAC] bg-[#F0FDF4] text-[#166534]",
+
+  answerWrong:
+    "border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]",
+
+  textarea:
+    "min-h-[170px] w-full rounded-2xl border border-[#DDE7F3] bg-white p-4 text-sm leading-7 text-[#020617] outline-none transition placeholder:text-slate-400 focus:border-[#2563EB] disabled:opacity-70",
+
+  infoBox:
+    "mt-4 rounded-2xl border border-[#DDD6FE] bg-[#F5F3FF] p-3 text-sm leading-6 text-[#4C1D95]",
+
+  loadedPdfBox:
+    "mt-5 rounded-2xl border border-[#BBF7D0] bg-[#F0FDF4] p-4",
+
+  loadedPdfTitle:
+    "break-words font-black text-[#166534]",
+
+  loadedPdfText:
+    "mt-2 text-sm text-[#15803D]",
+
+  emptyBadge:
+    "rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2 text-sm font-black text-[#2563EB]",
+
+  messageInfo:
+    "border-[#BFDBFE] bg-[#EFF6FF] text-[#1E3A8A]",
+
+  messageError:
+    "border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]",
+},
+
+  studyflowPremiumDark: {
+  main:
+    "min-h-screen bg-[radial-gradient(circle_at_top_right,#1E3A8A_0%,#172554_35%,#071226_75%,#020617_100%)] text-white",
+
+  headerBorder: "border-white/0",
+
+  brandBadge:
+    "inline-flex rounded-full border border-white/10 bg-white/10 px-4 py-2 text-sm font-black text-white shadow-sm backdrop-blur",
+
+  heroTitle: "text-white",
+
+  heroText: "text-blue-100/90",
+
+  pill:
+    "rounded-full border border-white/20 bg-white/10 px-4 py-2 text-blue-50 shadow-sm backdrop-blur",
+
+  privacyCard:
+    "rounded-full border border-white/20 bg-white/10 px-5 py-3 text-sm font-bold leading-6 text-blue-50 shadow-sm backdrop-blur lg:max-w-sm",
+
+  card:
+    "rounded-3xl border border-white/10 bg-white/10 p-5 shadow-2xl shadow-black/20 backdrop-blur",
+
+  panel:
+    "min-h-[650px] rounded-3xl border border-white/10 bg-white/10 p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-7",
+
+  inner:
+    "rounded-2xl border border-white/10 bg-[#111A3A]/70 p-5",
+
+  cardTitle: "text-white",
+
+  mutedText: "text-blue-100/75",
+
+  softText: "text-blue-200/50",
+
+  uploadBox:
+    "mt-5 flex cursor-pointer flex-col items-center justify-center rounded-3xl border border-dashed border-white/15 bg-[#111A3A]/80 px-5 py-10 text-center transition hover:border-blue-300/70 hover:bg-[#172554]/80",
+
+  primaryButton:
+    "rounded-2xl bg-[#2F80FF] px-6 py-4 text-base font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF]",
+
+  generateButton:
+    "mt-6 w-full rounded-2xl bg-[#2F80FF] px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-blue-200/40",
+
+  correctButton:
+    "mt-6 w-full rounded-2xl bg-[#21D4A2] px-5 py-4 text-base font-black text-[#061427] shadow-lg shadow-emerald-400/20 transition hover:bg-[#34E7B4] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-blue-200/40",
+
+  optionActive:
+    "border-[#2F80FF] bg-[#2F80FF]/20 text-white shadow-sm",
+
+  optionInactive:
+    "border-white/10 bg-[#111A3A]/70 text-blue-100 hover:border-blue-300/60 hover:bg-[#172554]/80",
+
+  questionCard:
+    "rounded-2xl border border-white/10 bg-[#111A3A]/75 p-5 shadow-xl shadow-black/10",
+
+  answerDefault:
+    "border-white/10 bg-[#0B1433]/80 text-blue-100 hover:border-blue-300/60 hover:bg-[#172554]/80",
+
+  answerCorrect:
+    "border-emerald-300/50 bg-emerald-400/15 text-emerald-100",
+
+  answerWrong:
+    "border-red-300/50 bg-red-400/15 text-red-100",
+
+  textarea:
+    "min-h-[170px] w-full rounded-2xl border border-white/10 bg-[#0B1433]/80 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-200/40 focus:border-blue-300 disabled:opacity-70",
+
+  infoBox:
+    "mt-4 rounded-2xl border border-[#21D4A2]/30 bg-[#21D4A2]/10 p-3 text-sm leading-6 text-emerald-100",
+
+  loadedPdfBox:
+    "mt-5 rounded-2xl border border-[#21D4A2]/30 bg-[#21D4A2]/10 p-4",
+
+  loadedPdfTitle:
+    "break-words font-black text-emerald-100",
+
+  loadedPdfText:
+    "mt-2 text-sm text-emerald-100/80",
+
+  emptyBadge:
+    "rounded-full border border-[#21D4A2]/30 bg-[#21D4A2]/10 px-4 py-2 text-sm font-black text-emerald-100",
+
+  messageInfo:
+    "border-blue-300/20 bg-blue-400/10 text-blue-100",
+
+  messageError:
+    "border-red-300/20 bg-red-400/10 text-red-100",
+},
   };
 
-  const ACTIVE_THEME = "blueDark";
+  const ACTIVE_THEME = "studyflowPremiumDark"; // Cambia esto para probar otros temas: "pink", "lilac", "grayDark", "grayLight", "cyan", "amber"
   const theme = themes[ACTIVE_THEME];
 
     return (
