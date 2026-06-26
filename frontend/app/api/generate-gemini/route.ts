@@ -32,6 +32,11 @@ type ResultadoGemini = {
   caracteresUsados?: number;
 };
 
+type BloqueGeneracion = {
+  cantidad: number;
+  tipo: TipoPregunta;
+};
+
 const MAX_TEXT_LENGTH = 120000;
 const CHUNK_SIZE = 12000;
 const CHUNK_OVERLAP = 600;
@@ -378,19 +383,22 @@ Cada pregunta debe tener:
 `;
   }
 
-  return `
-Genera exactamente ${cantidadPreguntas} preguntas mixtas.
-Debe haber una mezcla de:
-- tipo test
-- verdadero/falso
-- algunas de desarrollo
+  const testCantidad = Math.round(cantidadPreguntas * 0.5);
+  const vfCantidad = Math.round(cantidadPreguntas * 0.3);
+  const desarrolloCantidad = cantidadPreguntas - testCantidad - vfCantidad;
 
-Reglas del modo mixto:
-- Aproximadamente un 20% deben ser de desarrollo.
-- No pongas todas las de desarrollo juntas.
-- Las de test deben tener 4 opciones.
+  return `
+Genera exactamente ${cantidadPreguntas} preguntas mixtas con esta distribución EXACTA, sin excepciones:
+- Exactamente ${testCantidad} preguntas de tipo "test" con 4 opciones
+- Exactamente ${vfCantidad} preguntas de tipo "verdadero_falso"
+- Exactamente ${desarrolloCantidad} preguntas de tipo "desarrollo"
+
+IMPORTANTE:
+- No pongas todas del mismo tipo. Intercala los tipos a lo largo del array.
+- Las de test deben tener 4 opciones y respuesta igual a una de ellas.
 - Las de verdadero/falso deben tener opciones ["Verdadero", "Falso"].
-- Las de desarrollo deben tener opciones [] y respuesta ideal.
+- Las de desarrollo deben tener opciones [] y respuesta ideal amplia.
+- Si no cumples la distribución exacta, el resultado será inválido.
 `;
 }
 
@@ -608,19 +616,67 @@ function cantidadPermitidaEnUI(tipoPregunta: TipoPregunta, cantidad: number) {
   return tipoPregunta === "desarrollo" ? 3 : 10;
 }
 
+function repartirPreguntasMixtas(cantidadPreguntas: number) {
+  const desarrollo = Math.max(1, Math.round(cantidadPreguntas * 0.2));
+  const verdaderoFalso = Math.max(1, Math.round(cantidadPreguntas * 0.2));
+  const test = cantidadPreguntas - desarrollo - verdaderoFalso;
+
+  return {
+    test,
+    verdaderoFalso,
+    desarrollo,
+  };
+}
+
 function crearBloquesPreguntas(
   cantidadPreguntas: number,
   tipoPregunta: TipoPregunta
-) {
+): BloqueGeneracion[] {
+  if (tipoPregunta === "mixto") {
+    const reparto = repartirPreguntasMixtas(cantidadPreguntas);
+    const bloques: BloqueGeneracion[] = [];
+
+    let testRestantes = reparto.test;
+
+    while (testRestantes > 0) {
+      const cantidad = Math.min(10, testRestantes);
+      bloques.push({ cantidad, tipo: "test" });
+      testRestantes -= cantidad;
+    }
+
+    let vfRestantes = reparto.verdaderoFalso;
+
+    while (vfRestantes > 0) {
+      const cantidad = Math.min(10, vfRestantes);
+      bloques.push({ cantidad, tipo: "verdadero_falso" });
+      vfRestantes -= cantidad;
+    }
+
+    let desarrolloRestantes = reparto.desarrollo;
+
+    while (desarrolloRestantes > 0) {
+      const cantidad = Math.min(3, desarrolloRestantes);
+      bloques.push({ cantidad, tipo: "desarrollo" });
+      desarrolloRestantes -= cantidad;
+    }
+
+    return bloques;
+  }
+
   const maximoPorBloque = tipoPregunta === "desarrollo" ? 3 : 10;
-  const bloques: number[] = [];
+  const bloques: BloqueGeneracion[] = [];
 
   let restantes = cantidadPreguntas;
 
   while (restantes > 0) {
-    const cantidadBloque = Math.min(maximoPorBloque, restantes);
-    bloques.push(cantidadBloque);
-    restantes -= cantidadBloque;
+    const cantidad = Math.min(maximoPorBloque, restantes);
+
+    bloques.push({
+      cantidad,
+      tipo: tipoPregunta,
+    });
+
+    restantes -= cantidad;
   }
 
   return bloques;
@@ -711,16 +767,18 @@ async function generarResultadoFinal({
   const preguntasAcumuladas: Pregunta[] = [];
 
   const generarBloque = async ({
-    cantidadBloque,
-    bloqueActual,
-    bloquesTotales,
-    intento,
-  }: {
-    cantidadBloque: number;
-    bloqueActual: number;
-    bloquesTotales: number;
-    intento: number;
-  }) => {
+  cantidadBloque,
+  tipoBloque,
+  bloqueActual,
+  bloquesTotales,
+  intento,
+}: {
+  cantidadBloque: number;
+  tipoBloque: TipoPregunta;
+  bloqueActual: number;
+  bloquesTotales: number;
+  intento: number;
+}) => {
     const preguntasPrevias = preguntasAcumuladas
       .slice(-20)
       .map((pregunta) => pregunta.pregunta);
@@ -730,7 +788,7 @@ async function generarResultadoFinal({
         ? crearPromptPDF({
             texto: textoUsado,
             cantidadPreguntas: cantidadBloque,
-            tipoPregunta,
+            tipoPregunta: tipoBloque,
             bloqueActual,
             bloquesTotales,
             intento,
@@ -741,7 +799,7 @@ async function generarResultadoFinal({
             nivel,
             instruccionesTema,
             cantidadPreguntas: cantidadBloque,
-            tipoPregunta,
+            tipoPregunta: tipoBloque,
             bloqueActual,
             bloquesTotales,
             intento,
@@ -754,7 +812,7 @@ async function generarResultadoFinal({
     const resultadoValidado = validarResultado(
       resultadoParseado,
       cantidadBloque,
-      tipoPregunta
+      tipoBloque
     );
 
     resultadosBloque.push(resultadoValidado);
@@ -762,18 +820,21 @@ async function generarResultadoFinal({
   };
 
   for (let index = 0; index < bloques.length; index++) {
-    const cantidadBloque = bloques[index];
+    const bloque = bloques[index];
+    const cantidadBloque = bloque.cantidad;
+    const tipoBloque = bloque.tipo;
     let generado = false;
     let ultimoError: unknown = null;
 
     for (let intento = 1; intento <= 3; intento++) {
       try {
         await generarBloque({
-          cantidadBloque,
-          bloqueActual: index + 1,
-          bloquesTotales: bloques.length,
-          intento,
-        });
+  cantidadBloque,
+  tipoBloque,
+  bloqueActual: index + 1,
+  bloquesTotales: bloques.length,
+  intento,
+});
 
         generado = true;
         break;
@@ -810,10 +871,11 @@ async function generarResultadoFinal({
     try {
       await generarBloque({
         cantidadBloque: cantidadExtra,
+        tipoBloque: tipoPregunta === "mixto" ? "test" : tipoPregunta,
         bloqueActual: bloques.length + intentosExtra,
         bloquesTotales: bloques.length + 4,
         intento: intentosExtra,
-      });
+});
     } catch (error) {
       console.error("Error generando bloque extra:", error);
     }
