@@ -394,14 +394,52 @@ Reglas del modo mixto:
 `;
 }
 
+function instruccionesBloque({
+  bloqueActual,
+  bloquesTotales,
+  intento,
+  preguntasPrevias,
+}: {
+  bloqueActual: number;
+  bloquesTotales: number;
+  intento: number;
+  preguntasPrevias: string[];
+}) {
+  if (bloquesTotales <= 1 && preguntasPrevias.length === 0) return "";
+
+  return `
+Información de generación por bloques:
+- Este es el bloque ${bloqueActual} de ${bloquesTotales}.
+- Intento interno: ${intento}.
+- Genera preguntas NUEVAS para este bloque.
+- No repitas preguntas ni enfoques ya usados.
+- Aunque sea un bloque, devuelve el JSON completo con resumen, palabrasClave, aviso y preguntas.
+
+Preguntas ya generadas anteriormente:
+${
+  preguntasPrevias.length > 0
+    ? preguntasPrevias.map((pregunta, index) => `${index + 1}. ${pregunta}`).join("\n")
+    : "Ninguna."
+}
+`;
+}
+
 function crearPromptPDF({
   texto,
   cantidadPreguntas,
   tipoPregunta,
+  bloqueActual,
+  bloquesTotales,
+  intento,
+  preguntasPrevias,
 }: {
   texto: string;
   cantidadPreguntas: number;
   tipoPregunta: TipoPregunta;
+  bloqueActual: number;
+  bloquesTotales: number;
+  intento: number;
+  preguntasPrevias: string[];
 }) {
   return `
 Eres StudyFlow AI, un generador de simulacros de examen para estudiantes.
@@ -412,6 +450,13 @@ Contenido del PDF:
 """
 ${texto}
 """
+
+${instruccionesBloque({
+  bloqueActual,
+  bloquesTotales,
+  intento,
+  preguntasPrevias,
+})}
 
 ${instruccionesTipoPregunta(tipoPregunta, cantidadPreguntas)}
 
@@ -448,12 +493,20 @@ function crearPromptTema({
   instruccionesTema,
   cantidadPreguntas,
   tipoPregunta,
+  bloqueActual,
+  bloquesTotales,
+  intento,
+  preguntasPrevias,
 }: {
   tema: string;
   nivel: NivelTema;
   instruccionesTema: string;
   cantidadPreguntas: number;
   tipoPregunta: TipoPregunta;
+  bloqueActual: number;
+  bloquesTotales: number;
+  intento: number;
+  preguntasPrevias: string[];
 }) {
   return `
 Eres StudyFlow AI, un generador de simulacros de examen para estudiantes.
@@ -474,6 +527,13 @@ Instrucciones opcionales del usuario:
 """
 ${instruccionesTema || "Sin instrucciones adicionales."}
 """
+
+${instruccionesBloque({
+  bloqueActual,
+  bloquesTotales,
+  intento,
+  preguntasPrevias,
+})}
 
 ${instruccionesTipoPregunta(tipoPregunta, cantidadPreguntas)}
 
@@ -548,6 +608,228 @@ function cantidadPermitidaEnUI(tipoPregunta: TipoPregunta, cantidad: number) {
   return tipoPregunta === "desarrollo" ? 3 : 10;
 }
 
+function crearBloquesPreguntas(
+  cantidadPreguntas: number,
+  tipoPregunta: TipoPregunta
+) {
+  const maximoPorBloque = tipoPregunta === "desarrollo" ? 3 : 10;
+  const bloques: number[] = [];
+
+  let restantes = cantidadPreguntas;
+
+  while (restantes > 0) {
+    const cantidadBloque = Math.min(maximoPorBloque, restantes);
+    bloques.push(cantidadBloque);
+    restantes -= cantidadBloque;
+  }
+
+  return bloques;
+}
+
+function unirResultados({
+  resultados,
+  preguntas,
+  cantidadPreguntas,
+  chunksTotales,
+  chunksUsados,
+  caracteresUsados,
+  modo,
+}: {
+  resultados: ResultadoGemini[];
+  preguntas: Pregunta[];
+  cantidadPreguntas: number;
+  chunksTotales: number;
+  chunksUsados: number;
+  caracteresUsados: number;
+  modo: ModoCreacion;
+}): ResultadoGemini {
+  const palabrasClave = Array.from(
+    new Set(
+      resultados.flatMap((resultado) =>
+        Array.isArray(resultado.palabrasClave) ? resultado.palabrasClave : []
+      )
+    )
+  )
+    .map(normalizarRespuesta)
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const resumenBase =
+    resultados.find((resultado) => normalizarRespuesta(resultado.resumen))
+      ?.resumen ||
+    "Resumen generado automáticamente a partir del contenido indicado.";
+
+  const aviso =
+    modo === "tema"
+      ? "Este examen se ha generado con conocimiento general porque no se ha subido un PDF. Puede no coincidir exactamente con tu temario."
+      : null;
+
+  const preguntasFinales = preguntas.slice(0, cantidadPreguntas);
+
+  if (preguntasFinales.length < cantidadPreguntas) {
+    throw new Error(
+      `Solo se han podido generar ${preguntasFinales.length} preguntas válidas de ${cantidadPreguntas}. Inténtalo de nuevo.`
+    );
+  }
+
+  return {
+    resumen: resumenBase,
+    palabrasClave,
+    aviso,
+    preguntas: preguntasFinales,
+    chunksTotales,
+    chunksUsados,
+    caracteresUsados,
+  };
+}
+
+async function generarResultadoFinal({
+  modo,
+  textoUsado,
+  tema,
+  nivel,
+  instruccionesTema,
+  cantidadPreguntas,
+  tipoPregunta,
+  chunksTotales,
+  chunksUsados,
+  caracteresUsados,
+}: {
+  modo: ModoCreacion;
+  textoUsado: string;
+  tema: string;
+  nivel: NivelTema;
+  instruccionesTema: string;
+  cantidadPreguntas: number;
+  tipoPregunta: TipoPregunta;
+  chunksTotales: number;
+  chunksUsados: number;
+  caracteresUsados: number;
+}) {
+  const bloques = crearBloquesPreguntas(cantidadPreguntas, tipoPregunta);
+  const resultadosBloque: ResultadoGemini[] = [];
+  const preguntasAcumuladas: Pregunta[] = [];
+
+  const generarBloque = async ({
+    cantidadBloque,
+    bloqueActual,
+    bloquesTotales,
+    intento,
+  }: {
+    cantidadBloque: number;
+    bloqueActual: number;
+    bloquesTotales: number;
+    intento: number;
+  }) => {
+    const preguntasPrevias = preguntasAcumuladas
+      .slice(-20)
+      .map((pregunta) => pregunta.pregunta);
+
+    const prompt =
+      modo === "pdf"
+        ? crearPromptPDF({
+            texto: textoUsado,
+            cantidadPreguntas: cantidadBloque,
+            tipoPregunta,
+            bloqueActual,
+            bloquesTotales,
+            intento,
+            preguntasPrevias,
+          })
+        : crearPromptTema({
+            tema,
+            nivel,
+            instruccionesTema,
+            cantidadPreguntas: cantidadBloque,
+            tipoPregunta,
+            bloqueActual,
+            bloquesTotales,
+            intento,
+            preguntasPrevias,
+          });
+
+    const textoRespuesta = await generarConGemini(prompt);
+    const resultadoParseado = await parsearRespuestaGemini(textoRespuesta);
+
+    const resultadoValidado = validarResultado(
+      resultadoParseado,
+      cantidadBloque,
+      tipoPregunta
+    );
+
+    resultadosBloque.push(resultadoValidado);
+    preguntasAcumuladas.push(...resultadoValidado.preguntas);
+  };
+
+  for (let index = 0; index < bloques.length; index++) {
+    const cantidadBloque = bloques[index];
+    let generado = false;
+    let ultimoError: unknown = null;
+
+    for (let intento = 1; intento <= 3; intento++) {
+      try {
+        await generarBloque({
+          cantidadBloque,
+          bloqueActual: index + 1,
+          bloquesTotales: bloques.length,
+          intento,
+        });
+
+        generado = true;
+        break;
+      } catch (error) {
+        ultimoError = error;
+        console.error(
+          `Error generando bloque ${index + 1}/${bloques.length}, intento ${intento}:`,
+          error
+        );
+      }
+    }
+
+    if (!generado) {
+      throw ultimoError instanceof Error
+        ? ultimoError
+        : new Error("No se pudo generar uno de los bloques del simulacro.");
+    }
+  }
+
+  let intentosExtra = 0;
+
+  while (
+    preguntasAcumuladas.length < cantidadPreguntas &&
+    intentosExtra < 4
+  ) {
+    intentosExtra++;
+
+    const restantes = cantidadPreguntas - preguntasAcumuladas.length;
+    const cantidadExtra =
+      tipoPregunta === "desarrollo"
+        ? Math.min(3, restantes)
+        : Math.min(10, restantes);
+
+    try {
+      await generarBloque({
+        cantidadBloque: cantidadExtra,
+        bloqueActual: bloques.length + intentosExtra,
+        bloquesTotales: bloques.length + 4,
+        intento: intentosExtra,
+      });
+    } catch (error) {
+      console.error("Error generando bloque extra:", error);
+    }
+  }
+
+  return unirResultados({
+    resultados: resultadosBloque,
+    preguntas: preguntasAcumuladas,
+    cantidadPreguntas,
+    chunksTotales,
+    chunksUsados,
+    caracteresUsados,
+    modo,
+  });
+}
+
 export async function POST(request: Request) {
   try {
     if (!validarOrigen(request)) {
@@ -602,7 +884,11 @@ export async function POST(request: Request) {
       );
     }
 
-    let prompt = "";
+    let textoUsado = "";
+    let tema = "";
+    let instruccionesTema = "";
+    let nivel: NivelTema = "medio";
+
     let chunksTotales = 1;
     let chunksUsados = 1;
     let caracteresUsados = 0;
@@ -622,30 +908,22 @@ export async function POST(request: Request) {
       }
 
       const chunks = crearChunks(textoLimpio);
-      const textoUsado = chunks.join("\n\n--- CAMBIO DE FRAGMENTO ---\n\n");
+      textoUsado = chunks.join("\n\n--- CAMBIO DE FRAGMENTO ---\n\n");
 
       chunksTotales = chunks.length;
       chunksUsados = chunks.length;
       caracteresUsados = textoUsado.length;
-
-      prompt = crearPromptPDF({
-        texto: textoUsado,
-        cantidadPreguntas,
-        tipoPregunta,
-      });
     }
 
     if (modo === "tema") {
-      const tema = typeof body.tema === "string" ? body.tema.trim() : "";
+      tema = typeof body.tema === "string" ? body.tema.trim() : "";
 
-      const instruccionesTema =
+      instruccionesTema =
         typeof body.instruccionesTema === "string"
           ? body.instruccionesTema.trim()
           : "";
 
-      const nivel: NivelTema = ["basico", "medio", "avanzado"].includes(
-        body.nivel
-      )
+      nivel = ["basico", "medio", "avanzado"].includes(body.nivel)
         ? body.nivel
         : "medio";
 
@@ -659,63 +937,57 @@ export async function POST(request: Request) {
       }
 
       caracteresUsados = tema.length + instruccionesTema.length;
-
-      prompt = crearPromptTema({
-        tema,
-        nivel,
-        instruccionesTema,
-        cantidadPreguntas,
-        tipoPregunta,
-      });
     }
 
-    const usoActual = await consultarUsoActual(contexto.deviceId, contexto.plan);
+    const usoActual = await consultarUsoActual(
+      contexto.deviceId,
+      contexto.plan
+    );
 
-if (!usoActual.permitido) {
-  return Response.json(
-    {
-      error:
-        "Has alcanzado el límite gratuito de 3 exámenes cada 3 días. Adquiere StudyFlow Plus para aumentar el número de exámenes.",
-      codigo: "PLAN_PLUS_EXAMENES",
-      usados: usoActual.usados,
-      limite: usoActual.limite,
-      restantes: usoActual.restantes,
-      segundosHastaReset: usoActual.segundosHastaReset,
-      plan: contexto.plan,
-    },
-    { status: 429 }
-  );
-}
+    if (!usoActual.permitido) {
+      return Response.json(
+        {
+          error:
+            "Has alcanzado el límite gratuito de 3 exámenes cada 3 días. Adquiere StudyFlow Plus para aumentar el número de exámenes.",
+          codigo: "PLAN_PLUS_EXAMENES",
+          usados: usoActual.usados,
+          limite: usoActual.limite,
+          restantes: usoActual.restantes,
+          segundosHastaReset: usoActual.segundosHastaReset,
+          plan: contexto.plan,
+        },
+        { status: 429 }
+      );
+    }
 
-const textoRespuesta = await generarConGemini(prompt);
-const resultadoParseado = await parsearRespuestaGemini(textoRespuesta);
+    const resultadoValidado = await generarResultadoFinal({
+      modo,
+      textoUsado,
+      tema,
+      nivel,
+      instruccionesTema,
+      cantidadPreguntas,
+      tipoPregunta,
+      chunksTotales,
+      chunksUsados,
+      caracteresUsados,
+    });
 
-const resultadoValidado = validarResultado(
-  {
-    ...resultadoParseado,
-    chunksTotales,
-    chunksUsados,
-    caracteresUsados,
-  },
-  cantidadPreguntas,
-  tipoPregunta
-);
+    const rateLimit = await consumirIntentoExamen(
+      contexto.deviceId,
+      contexto.plan
+    );
 
-const rateLimit = await consumirIntentoExamen(
-  contexto.deviceId,
-  contexto.plan
-);
-
-return Response.json({
-  ...resultadoValidado,
-  rateLimit: {
-    plan: contexto.plan,
-    usados: rateLimit.usados,
-    limite: rateLimit.limite,
-    restantes: rateLimit.restantes,
-    segundosHastaReset: rateLimit.segundosHastaReset,
-  },
-});
+    return Response.json({
+      ...resultadoValidado,
+      rateLimit: {
+        plan: contexto.plan,
+        usados: rateLimit.usados,
+        limite: rateLimit.limite,
+        restantes: rateLimit.restantes,
+        segundosHastaReset: rateLimit.segundosHastaReset,
+      },
+    });
   } catch (error) {
     console.error(error);
 
