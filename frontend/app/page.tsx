@@ -7,6 +7,11 @@ type ModoCreacion = "pdf" | "tema";
 type NivelTema = "basico" | "medio" | "avanzado";
 type PlanActual = "free" | "developer";
 
+const MAX_FILE_SIZE_MB = 50;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+const MAX_TEXT_LENGTH = 120000;
+const HISTORIAL_STORAGE_KEY = "historial";
+
 type Pregunta = {
   tipo: "test" | "verdadero_falso" | "desarrollo";
   pregunta: string;
@@ -61,10 +66,7 @@ type EntradaHistorial = {
   preguntasTotales: number;
 };
 
-const MAX_FILE_SIZE_MB = 50;
-const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
-const MAX_TEXT_LENGTH = 120000;
-const HISTORIAL_STORAGE_KEY = "historial";
+
 
 export default function Home() {
   const [modoCreacion, setModoCreacion] = useState<ModoCreacion>("pdf");
@@ -660,24 +662,22 @@ export default function Home() {
     });
   };
 
-  const verPlusProximamente = () => {
-    setModalPlus({
-      abierto: true,
-      titulo: "StudyFlow Plus",
-      mensaje: "Próximamente podrás ampliar los límites de StudyFlow AI.",
-      detalle:
-        "Estamos preparando planes con más exámenes, más preguntas y mejores funciones para estudiantes.",
-    });
+  const irAPlanes = () => {
+    window.location.href = "/planes";
   };
 
-  const cantidadRequierePlus = (tipo: TipoPregunta, cantidad: number) => {
-    if (esDeveloper) return false;
-
+  const cantidadEsPlus = (tipo: TipoPregunta, cantidad: number) => {
     if (tipo === "desarrollo") {
       return cantidad > 5;
     }
 
     return cantidad >= 25;
+  };
+
+  const cantidadRequierePlus = (tipo: TipoPregunta, cantidad: number) => {
+    if (esDeveloper) return false;
+
+    return cantidadEsPlus(tipo, cantidad);
   };
 
   const cambiarCantidadPreguntas = (cantidad: number) => {
@@ -1875,10 +1875,10 @@ export default function Home() {
             <div className="mt-6 flex flex-col gap-3 sm:flex-row">
               <button
                 type="button"
-                onClick={verPlusProximamente}
+                onClick={irAPlanes}
                 className="rounded-2xl bg-[#2F80FF] px-5 py-3 text-sm font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF]"
               >
-                Ver Plus
+                Ver planes
               </button>
 
               <button
@@ -1895,33 +1895,48 @@ export default function Home() {
 
       <section className="mx-auto flex min-h-screen w-full max-w-7xl flex-col px-5 py-8 sm:px-8 lg:px-10">
         <header
-          className={`flex flex-col gap-8 border-b ${theme.headerBorder} pb-8 lg:flex-row lg:items-center lg:justify-between`}
-        >
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2F80FF] text-2xl shadow-lg shadow-blue-500/30">
-                🧪
-              </div>
+  className={`flex flex-col gap-8 border-b ${theme.headerBorder} pb-8`}
+>
+  <div className="grid grid-cols-3 items-center gap-4">
+    <div className="flex justify-start">
+      <div className="flex items-center gap-3">
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2F80FF] text-2xl shadow-lg shadow-blue-500/30">
+          🧪
+        </div>
 
-              <div>
-                <div className="text-2xl font-black text-white">
-                  StudyFlow AI
-                </div>
-                <p className="text-sm text-blue-100">
-                  Simulador inteligente de exámenes
-                </p>
-              </div>
-            </div>
+        <div>
+          <div className="text-2xl font-black text-white">
+            StudyFlow AI
+          </div>
+          <p className="text-sm text-blue-100">
+            Simulador inteligente de exámenes
+          </p>
+        </div>
+      </div>
+    </div>
 
-            <div className="mt-14 inline-flex rounded-full border border-[#21D4A2]/30 bg-[#21D4A2]/10 px-5 py-3 text-sm font-black text-emerald-100">
-              Entrena antes del examen
-            </div>
+    <div className="flex justify-center">
+      <a
+        href="/planes"
+        className={theme.primaryButton}
+      >
+        Ver planes
+      </a>
+    </div>
 
-            <h1
-              className={`mt-8 max-w-4xl text-5xl font-black tracking-tight ${theme.heroTitle} sm:text-7xl`}
-            >
-              Convierte tus apuntes en un simulacro de examen.
-            </h1>
+    <div />
+  </div>
+
+  <div>
+    <div className="mt-6 inline-flex rounded-full border border-[#21D4A2]/30 bg-[#21D4A2]/10 px-5 py-3 text-sm font-black text-emerald-100">
+      Entrena antes del examen
+    </div>
+
+    <h1
+      className={`mt-8 max-w-4xl text-5xl font-black tracking-tight ${theme.heroTitle} sm:text-7xl`}
+    >
+      Convierte tus apuntes en un simulacro de examen.
+    </h1>
 
             <p
               className={`mt-8 max-w-3xl text-base leading-8 ${theme.heroText} sm:text-xl`}
@@ -1966,7 +1981,7 @@ export default function Home() {
                 >
                   <span className="block text-sm font-black">Desde PDF</span>
                   <span className="mt-1 block text-xs opacity-70">
-                    Usa tus apuntes
+                    Usa tus apuntes para crear el examen
                   </span>
                 </button>
 
@@ -1984,7 +1999,7 @@ export default function Home() {
                 >
                   <span className="block text-sm font-black">Desde tema</span>
                   <span className="mt-1 block text-xs opacity-70">
-                    Sin archivo
+                    Introduce un tema y creamos un examen sobre este sin necesidad de apuntes
                   </span>
                 </button>
               </div>
@@ -2198,20 +2213,38 @@ export default function Home() {
                 </label>
 
                 <div className="mt-3 grid grid-cols-5 gap-2">
-                  {opcionesCantidad.map((cantidad) => (
-                    <button
-                      key={cantidad}
-                      type="button"
-                      onClick={() => cambiarCantidadPreguntas(cantidad)}
-                      className={`rounded-xl border px-3 py-3 text-sm font-black transition ${
-                        cantidadPreguntas === cantidad
-                          ? theme.optionActive
-                          : theme.optionInactive
-                      }`}
-                    >
-                      {cantidad}
-                    </button>
-                  ))}
+                  {opcionesCantidad.map((cantidad) => {
+                    const esCantidadPlus = cantidadEsPlus(
+                      tipoPregunta,
+                      cantidad
+                    );
+
+                    return (
+                      <button
+                        key={cantidad}
+                        type="button"
+                        onClick={() => cambiarCantidadPreguntas(cantidad)}
+                        className={`relative rounded-xl border px-3 py-3 text-sm font-black transition ${
+                          cantidadPreguntas === cantidad
+                            ? theme.optionActive
+                            : theme.optionInactive
+                        }`}
+                        aria-label={
+                          esCantidadPlus
+                            ? `${cantidad} preguntas, opción Plus`
+                            : `${cantidad} preguntas`
+                        }
+                      >
+                        {esCantidadPlus && (
+                          <span className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-amber-200/70 bg-amber-300 text-[10px] shadow-lg shadow-amber-400/20">
+                            👑
+                          </span>
+                        )}
+
+                        {cantidad}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2763,6 +2796,8 @@ export default function Home() {
             )}
           </section>
         </div>
+
+
       </section>
     </main>
   );
