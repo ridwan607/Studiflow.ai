@@ -1,6 +1,14 @@
 import { GoogleGenAI } from "@google/genai";
+import { obtenerContextoDispositivo } from "@/lib/device-id";
+import {
+  consultarUsoActual,
+  consumirIntentoExamen,
+  validarCantidadPreguntas,
+  type TipoPregunta,
+} from "@/lib/rate-limit";
 
-type TipoPregunta = "test" | "verdadero_falso" | "mixto" | "desarrollo";
+export const runtime = "nodejs";
+
 type ModoCreacion = "pdf" | "tema";
 type NivelTema = "basico" | "medio" | "avanzado";
 
@@ -29,11 +37,31 @@ const CHUNK_SIZE = 12000;
 const CHUNK_OVERLAP = 600;
 const MAX_OUTPUT_TOKENS = 12000;
 
-const modelos = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const modelos = ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
 });
+
+function validarOrigen(request: Request) {
+  const origin = request.headers.get("origin");
+
+  if (!origin) return true;
+
+  const allowed = [
+    "https://studiflow-ai.vercel.app",
+    "http://localhost:3000",
+  ];
+
+  if (allowed.includes(origin)) return true;
+
+  try {
+    const url = new URL(origin);
+    return url.hostname.endsWith(".vercel.app");
+  } catch {
+    return false;
+  }
+}
 
 function limpiarTexto(texto: string) {
   return texto.replace(/\s+/g, " ").trim().slice(0, MAX_TEXT_LENGTH);
@@ -263,7 +291,10 @@ function validarResultado(
   }
 
   const palabrasClave = Array.isArray(resultado.palabrasClave)
-    ? resultado.palabrasClave.map(normalizarRespuesta).filter(Boolean).slice(0, 12)
+    ? resultado.palabrasClave
+        .map(normalizarRespuesta)
+        .filter(Boolean)
+        .slice(0, 12)
     : [];
 
   return {
@@ -508,7 +539,7 @@ async function generarConGemini(prompt: string) {
     : new Error("No se pudo generar el simulacro con Gemini.");
 }
 
-function cantidadValida(tipoPregunta: TipoPregunta, cantidad: number) {
+function cantidadPermitidaEnUI(tipoPregunta: TipoPregunta, cantidad: number) {
   const cantidadesValidas =
     tipoPregunta === "desarrollo" ? [3, 5, 10] : [10, 20, 25, 30, 50];
 
@@ -519,17 +550,15 @@ function cantidadValida(tipoPregunta: TipoPregunta, cantidad: number) {
 
 export async function POST(request: Request) {
   try {
-    const origin = request.headers.get("origin") ?? "";
-    const allowed = ["https://studiflow-ai.vercel.app", "http://localhost:3000"];
-
-    if (!allowed.includes(origin)) {
+    if (!validarOrigen(request)) {
       return Response.json({ error: "No autorizado." }, { status: 403 });
     }
+
     if (!process.env.GEMINI_API_KEY) {
       return Response.json(
         {
           error:
-            "No se ha encontrado GEMINI_API_KEY en .env.local. Revisa el archivo y reinicia el servidor.",
+            "No se ha encontrado GEMINI_API_KEY en las variables de entorno. Revisa Vercel o .env.local y reinicia el servidor.",
         },
         { status: 500 }
       );
@@ -548,10 +577,30 @@ export async function POST(request: Request) {
       ? body.tipoPregunta
       : "test";
 
-    const cantidadPreguntas = cantidadValida(
+    const cantidadPreguntas = cantidadPermitidaEnUI(
       tipoPregunta,
       Number(body.cantidadPreguntas)
     );
+
+    const contexto = await obtenerContextoDispositivo();
+
+    const validacionCantidad = validarCantidadPreguntas(
+      cantidadPreguntas,
+      tipoPregunta,
+      contexto.plan
+    );
+
+    if (!validacionCantidad.permitido) {
+      return Response.json(
+        {
+          error: validacionCantidad.mensaje,
+          codigo: validacionCantidad.codigo,
+          limite: validacionCantidad.limite,
+          plan: contexto.plan,
+        },
+        { status: 402 }
+      );
+    }
 
     let prompt = "";
     let chunksTotales = 1;
@@ -588,6 +637,7 @@ export async function POST(request: Request) {
 
     if (modo === "tema") {
       const tema = typeof body.tema === "string" ? body.tema.trim() : "";
+
       const instruccionesTema =
         typeof body.instruccionesTema === "string"
           ? body.instruccionesTema.trim()
@@ -619,21 +669,53 @@ export async function POST(request: Request) {
       });
     }
 
-    const textoRespuesta = await generarConGemini(prompt);
-    const resultadoParseado = await parsearRespuestaGemini(textoRespuesta);
+    const usoActual = await consultarUsoActual(contexto.deviceId, contexto.plan);
 
-    const resultadoValidado = validarResultado(
-      {
-        ...resultadoParseado,
-        chunksTotales,
-        chunksUsados,
-        caracteresUsados,
-      },
-      cantidadPreguntas,
-      tipoPregunta
-    );
+if (!usoActual.permitido) {
+  return Response.json(
+    {
+      error:
+        "Has alcanzado el límite gratuito de 3 exámenes cada 3 días. Adquiere StudyFlow Plus para aumentar el número de exámenes.",
+      codigo: "PLAN_PLUS_EXAMENES",
+      usados: usoActual.usados,
+      limite: usoActual.limite,
+      restantes: usoActual.restantes,
+      segundosHastaReset: usoActual.segundosHastaReset,
+      plan: contexto.plan,
+    },
+    { status: 429 }
+  );
+}
 
-    return Response.json(resultadoValidado);
+const textoRespuesta = await generarConGemini(prompt);
+const resultadoParseado = await parsearRespuestaGemini(textoRespuesta);
+
+const resultadoValidado = validarResultado(
+  {
+    ...resultadoParseado,
+    chunksTotales,
+    chunksUsados,
+    caracteresUsados,
+  },
+  cantidadPreguntas,
+  tipoPregunta
+);
+
+const rateLimit = await consumirIntentoExamen(
+  contexto.deviceId,
+  contexto.plan
+);
+
+return Response.json({
+  ...resultadoValidado,
+  rateLimit: {
+    plan: contexto.plan,
+    usados: rateLimit.usados,
+    limite: rateLimit.limite,
+    restantes: rateLimit.restantes,
+    segundosHastaReset: rateLimit.segundosHastaReset,
+  },
+});
   } catch (error) {
     console.error(error);
 

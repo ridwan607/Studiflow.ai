@@ -1,4 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
+import { obtenerContextoDispositivo } from "@/lib/device-id";
+import {
+  tieneExamenEnVentanaActual,
+  validarCantidadPreguntas,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -25,9 +30,31 @@ type RespuestaCorreccion = {
   correcciones: CorreccionDesarrollo[];
 };
 
+const modelos = ["gemini-2.5-flash-lite", "gemini-2.5-flash"];
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
 });
+
+function validarOrigen(request: Request) {
+  const origin = request.headers.get("origin");
+
+  if (!origin) return true;
+
+  const allowed = [
+    "https://studiflow-ai.vercel.app",
+    "http://localhost:3000",
+  ];
+
+  if (allowed.includes(origin)) return true;
+
+  try {
+    const url = new URL(origin);
+    return url.hostname.endsWith(".vercel.app");
+  } catch {
+    return false;
+  }
+}
 
 function extraerJson(texto: string) {
   const limpio = texto
@@ -43,6 +70,11 @@ function extraerJson(texto: string) {
   }
 
   return limpio.slice(inicio, fin + 1);
+}
+
+function normalizarTexto(valor: unknown) {
+  if (typeof valor !== "string") return "";
+  return valor.trim();
 }
 
 function validarCorreccion(correccion: CorreccionDesarrollo) {
@@ -69,6 +101,17 @@ function validarCorreccion(correccion: CorreccionDesarrollo) {
     return false;
   }
 
+  correccion.feedback = correccion.feedback.trim();
+  correccion.respuestaIdeal = correccion.respuestaIdeal.trim();
+
+  correccion.puntosAcertados = correccion.puntosAcertados
+    .map(normalizarTexto)
+    .filter(Boolean);
+
+  correccion.puntosFaltantes = correccion.puntosFaltantes
+    .map(normalizarTexto)
+    .filter(Boolean);
+
   correccion.nota = Number(correccion.nota.toFixed(1));
 
   return true;
@@ -93,6 +136,7 @@ Tarea:
 - Da feedback claro y útil.
 - Indica puntos acertados y puntos faltantes.
 - Usa la respuesta ideal y los puntos clave como referencia.
+- La respuesta ideal devuelta debe ser clara y completa.
 
 Formato obligatorio:
 {
@@ -134,8 +178,6 @@ ${textoRoto.slice(0, 30000)}
 }
 
 async function llamarGemini(prompt: string, temperature = 0.2) {
-  const modelos = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
-
   let ultimoError = "";
 
   for (const modelo of modelos) {
@@ -150,7 +192,7 @@ async function llamarGemini(prompt: string, temperature = 0.2) {
         },
       });
 
-      if (response.text) {
+      if (response.text?.trim()) {
         return response.text;
       }
     } catch (error) {
@@ -184,19 +226,28 @@ async function parsearCorreccionGemini(textoRespuesta: string) {
   }
 }
 
+function validarPreguntaRecibida(pregunta: PreguntaDesarrolloParaCorregir) {
+  return (
+    typeof pregunta.indice === "number" &&
+    typeof pregunta.pregunta === "string" &&
+    pregunta.pregunta.trim().length > 0 &&
+    typeof pregunta.respuestaIdeal === "string" &&
+    pregunta.respuestaIdeal.trim().length > 0 &&
+    typeof pregunta.respuestaUsuario === "string"
+  );
+}
+
 export async function POST(request: Request) {
   try {
-    const origin = request.headers.get("origin") ?? "";
-    const allowed = ["https://studiflow-ai.vercel.app", "http://localhost:3000"];
-
-    if (!allowed.includes(origin)) {
+    if (!validarOrigen(request)) {
       return Response.json({ error: "No autorizado." }, { status: 403 });
     }
+
     if (!process.env.GEMINI_API_KEY) {
       return Response.json(
         {
           error:
-            "No se ha encontrado GEMINI_API_KEY en .env.local. Revisa el archivo y reinicia el servidor.",
+            "No se ha encontrado GEMINI_API_KEY en las variables de entorno. Revisa Vercel o .env.local y reinicia el servidor.",
         },
         { status: 500 }
       );
@@ -219,14 +270,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const preguntasValidas = preguntas.filter((pregunta) => {
-      return (
-        typeof pregunta.indice === "number" &&
-        typeof pregunta.pregunta === "string" &&
-        typeof pregunta.respuestaIdeal === "string" &&
-        typeof pregunta.respuestaUsuario === "string"
-      );
-    });
+    const preguntasValidas = preguntas.filter(validarPreguntaRecibida);
 
     if (preguntasValidas.length === 0) {
       return Response.json(
@@ -235,7 +279,59 @@ export async function POST(request: Request) {
       );
     }
 
-    const prompt = crearPrompt(preguntasValidas);
+    const contexto = await obtenerContextoDispositivo();
+
+    const validacionCantidad = validarCantidadPreguntas(
+      preguntasValidas.length,
+      "desarrollo",
+      contexto.plan
+    );
+
+    if (!validacionCantidad.permitido) {
+      return Response.json(
+        {
+          error: validacionCantidad.mensaje,
+          codigo: validacionCantidad.codigo,
+          limite: validacionCantidad.limite,
+          plan: contexto.plan,
+        },
+        { status: 402 }
+      );
+    }
+
+    const puedeCorregir = await tieneExamenEnVentanaActual(
+      contexto.deviceId,
+      contexto.plan
+    );
+
+    if (!puedeCorregir) {
+      return Response.json(
+        {
+          error:
+            "Primero genera un examen antes de corregir respuestas redactadas.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const preguntasPreparadas = preguntasValidas.map((pregunta) => ({
+      indice: pregunta.indice,
+      pregunta: pregunta.pregunta.trim(),
+      respuestaIdeal: pregunta.respuestaIdeal.trim(),
+      explicacion:
+        typeof pregunta.explicacion === "string"
+          ? pregunta.explicacion.trim()
+          : "",
+      puntosClave: Array.isArray(pregunta.puntosClave)
+        ? pregunta.puntosClave.map(normalizarTexto).filter(Boolean)
+        : [],
+      criteriosCorreccion: Array.isArray(pregunta.criteriosCorreccion)
+        ? pregunta.criteriosCorreccion.map(normalizarTexto).filter(Boolean)
+        : [],
+      respuestaUsuario: pregunta.respuestaUsuario.trim(),
+    }));
+
+    const prompt = crearPrompt(preguntasPreparadas);
     const textoRespuesta = await llamarGemini(prompt);
     const data = await parsearCorreccionGemini(textoRespuesta);
 
@@ -243,7 +339,13 @@ export async function POST(request: Request) {
       throw new Error("Gemini no ha devuelto correcciones válidas.");
     }
 
-    const correccionesValidas = data.correcciones.filter(validarCorreccion);
+    const indicesPermitidos = new Set(
+      preguntasPreparadas.map((pregunta) => pregunta.indice)
+    );
+
+    const correccionesValidas = data.correcciones
+      .filter((correccion) => indicesPermitidos.has(correccion.indice))
+      .filter(validarCorreccion);
 
     if (correccionesValidas.length === 0) {
       throw new Error("Gemini no ha generado ninguna corrección válida.");
@@ -251,6 +353,9 @@ export async function POST(request: Request) {
 
     return Response.json({
       correcciones: correccionesValidas,
+      rateLimit: {
+        plan: contexto.plan,
+      },
     });
   } catch (error) {
     console.error("ERROR CORRIGIENDO DESARROLLO:", error);

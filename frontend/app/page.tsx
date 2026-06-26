@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 type TipoPregunta = "test" | "verdadero_falso" | "mixto" | "desarrollo";
 type ModoCreacion = "pdf" | "tema";
 type NivelTema = "basico" | "medio" | "avanzado";
+type PlanActual = "free" | "developer";
 
 type Pregunta = {
   tipo: "test" | "verdadero_falso" | "desarrollo";
@@ -91,6 +92,18 @@ export default function Home() {
   const [error, setError] = useState("");
   const [mensaje, setMensaje] = useState("");
 
+  const [planActual, setPlanActual] = useState<PlanActual>("free");
+  const [modalPlus, setModalPlus] = useState<{
+    abierto: boolean;
+    titulo: string;
+    mensaje: string;
+    detalle?: string;
+  }>({
+    abierto: false,
+    titulo: "",
+    mensaje: "",
+  });
+
   const [historial, setHistorial] = useState<EntradaHistorial[]>([]);
   const [historialActivoId, setHistorialActivoId] = useState<string | null>(
     null
@@ -135,6 +148,25 @@ export default function Home() {
       console.error("No se pudo cargar el historial:", error);
       localStorage.removeItem(HISTORIAL_STORAGE_KEY);
     }
+  }, []);
+
+  useEffect(() => {
+    const cargarPlan = async () => {
+      try {
+        const response = await fetch("/api/plan-status");
+
+        if (!response.ok) return;
+
+        const data = await response.json();
+
+        setPlanActual(data.plan === "developer" ? "developer" : "free");
+      } catch (error) {
+        console.error("No se pudo cargar el plan:", error);
+        setPlanActual("free");
+      }
+    };
+
+    cargarPlan();
   }, []);
 
   const preguntas = resultado?.preguntas ?? [];
@@ -600,6 +632,74 @@ export default function Home() {
     }
   };
 
+
+  const esDeveloper = planActual === "developer";
+
+  const abrirModalPlus = ({
+    titulo,
+    mensaje,
+    detalle,
+  }: {
+    titulo: string;
+    mensaje: string;
+    detalle?: string;
+  }) => {
+    setModalPlus({
+      abierto: true,
+      titulo,
+      mensaje,
+      detalle,
+    });
+  };
+
+  const cerrarModalPlus = () => {
+    setModalPlus({
+      abierto: false,
+      titulo: "",
+      mensaje: "",
+    });
+  };
+
+  const verPlusProximamente = () => {
+    setModalPlus({
+      abierto: true,
+      titulo: "StudyFlow Plus",
+      mensaje: "Próximamente podrás ampliar los límites de StudyFlow AI.",
+      detalle:
+        "Estamos preparando planes con más exámenes, más preguntas y mejores funciones para estudiantes.",
+    });
+  };
+
+  const cantidadRequierePlus = (tipo: TipoPregunta, cantidad: number) => {
+    if (esDeveloper) return false;
+
+    if (tipo === "desarrollo") {
+      return cantidad > 5;
+    }
+
+    return cantidad >= 25;
+  };
+
+  const cambiarCantidadPreguntas = (cantidad: number) => {
+    if (cantidadRequierePlus(tipoPregunta, cantidad)) {
+      abrirModalPlus({
+        titulo: "Límite del plan gratuito",
+        mensaje:
+          tipoPregunta === "desarrollo"
+            ? "El plan gratuito permite hasta 5 preguntas redactadas."
+            : "El plan gratuito permite hasta 20 preguntas por simulacro.",
+        detalle:
+          tipoPregunta === "desarrollo"
+            ? "Adquiere StudyFlow Plus para generar exámenes de desarrollo más largos."
+            : "Adquiere StudyFlow Plus para generar simulacros de 25, 30 o 50 preguntas.",
+      });
+
+      return;
+    }
+
+    setCantidadPreguntas(cantidad);
+  };
+
   const generarSimulacro = async () => {
     if (modoCreacion === "pdf" && !infoPDF?.texto) {
       setError("Primero sube un PDF válido.");
@@ -645,6 +745,28 @@ export default function Home() {
       const data = await response.json();
 
       if (!response.ok) {
+        if (
+          data.codigo === "PLAN_PLUS_REQUERIDO" ||
+          data.codigo === "PLAN_PLUS_EXAMENES"
+        ) {
+          abrirModalPlus({
+            titulo:
+              data.codigo === "PLAN_PLUS_EXAMENES"
+                ? "Has alcanzado el límite gratuito"
+                : "Función incluida en StudyFlow Plus",
+            mensaje:
+              data.error || "Adquiere StudyFlow Plus para aumentar tus límites.",
+            detalle:
+              data.codigo === "PLAN_PLUS_EXAMENES"
+                ? "El plan gratuito permite 3 exámenes cada 3 días."
+                : "Con StudyFlow Plus podrás generar simulacros más largos.",
+          });
+
+          setMensaje("");
+          setError("");
+          return;
+        }
+
         throw new Error(data.error || "Error generando el simulacro.");
       }
 
@@ -768,6 +890,23 @@ export default function Home() {
       const data = await response.json();
 
       if (!response.ok) {
+        if (
+          data.codigo === "PLAN_PLUS_REQUERIDO" ||
+          data.codigo === "PLAN_PLUS_EXAMENES"
+        ) {
+          abrirModalPlus({
+            titulo: "Función incluida en StudyFlow Plus",
+            mensaje:
+              data.error || "Adquiere StudyFlow Plus para aumentar tus límites.",
+            detalle:
+              "Con StudyFlow Plus podrás corregir exámenes redactados más largos.",
+          });
+
+          setMensaje("");
+          setError("");
+          return;
+        }
+
         throw new Error(data.error || "Error corrigiendo respuestas.");
       }
 
@@ -1696,6 +1835,64 @@ export default function Home() {
 
   return (
     <main className={theme.main}>
+      {modalPlus.abierto && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-3xl border border-white/10 bg-[#081226] p-6 text-white shadow-2xl shadow-black/40">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="inline-flex rounded-full border border-blue-300/20 bg-blue-400/10 px-3 py-1 text-xs font-black uppercase tracking-wide text-blue-100">
+                  StudyFlow Plus
+                </div>
+
+                <h2 className="mt-4 text-2xl font-black">
+                  {modalPlus.titulo}
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={cerrarModalPlus}
+                className="rounded-full border border-white/10 bg-white/10 px-3 py-1 text-sm font-black text-white transition hover:bg-white/20"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="mt-4 text-sm leading-7 text-blue-100/90">
+              {modalPlus.mensaje}
+            </p>
+
+            {modalPlus.detalle && (
+              <p className="mt-3 text-sm leading-7 text-blue-200/70">
+                {modalPlus.detalle}
+              </p>
+            )}
+
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+              <button
+                type="button"
+                onClick={verPlusProximamente}
+                className="rounded-2xl bg-[#2F80FF] px-5 py-3 text-sm font-black text-white shadow-lg shadow-blue-500/30 transition hover:bg-[#1D6FFF]"
+              >
+                Ver Plus
+              </button>
+
+              <button
+                type="button"
+                onClick={cerrarModalPlus}
+                className="rounded-2xl border border-white/10 bg-white/10 px-5 py-3 text-sm font-black text-white transition hover:bg-white/20"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <section className="mx-auto flex min-h-screen w-full max-w-7xl flex-col px-5 py-8 sm:px-8 lg:px-10">
         <header
           className={`flex flex-col gap-8 border-b ${theme.headerBorder} pb-8 lg:flex-row lg:items-center lg:justify-between`}
@@ -2005,7 +2202,7 @@ export default function Home() {
                     <button
                       key={cantidad}
                       type="button"
-                      onClick={() => setCantidadPreguntas(cantidad)}
+                      onClick={() => cambiarCantidadPreguntas(cantidad)}
                       className={`rounded-xl border px-3 py-3 text-sm font-black transition ${
                         cantidadPreguntas === cantidad
                           ? theme.optionActive
