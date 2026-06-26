@@ -1897,10 +1897,10 @@ export default function Home() {
         <header
   className={`flex flex-col gap-8 border-b ${theme.headerBorder} pb-8`}
 >
-  <div className="grid grid-cols-3 items-center gap-4">
-    <div className="flex justify-start">
+  <div className="flex flex-col items-center gap-5 lg:grid lg:grid-cols-3 lg:items-center lg:gap-4">
+    <div className="flex w-full justify-center lg:justify-start">
       <div className="flex items-center gap-3">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2F80FF] text-2xl shadow-lg shadow-blue-500/30">
+        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#2F80FF] text-2xl shadow-lg shadow-blue-500/30">
           🧪
         </div>
 
@@ -1915,16 +1915,16 @@ export default function Home() {
       </div>
     </div>
 
-    <div className="flex justify-center">
+    <div className="flex w-full justify-center">
       <a
         href="/planes"
-        className={theme.primaryButton}
+        className="rounded-full border border-white/10 bg-white/10 px-5 py-3 text-sm font-black text-white shadow-sm backdrop-blur transition hover:bg-white/20"
       >
         Ver planes
       </a>
     </div>
 
-    <div />
+    <div className="hidden lg:block" />
   </div>
 
   <div>
