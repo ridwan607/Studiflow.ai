@@ -1866,7 +1866,7 @@ export default function Home() {
                     <input
                       value={temaLibre}
                       onChange={(event) => setTemaLibre(event.target.value)}
-                      placeholder="Ej: Seguridad en Red, álgebra lineal..."
+                      placeholder="Ej: Seguridad en Red, álgebra lineal, redes TCP/IP..."
                       className={`mt-3 ${themes.input}`}
                       disabled={generando || corrigiendoDesarrollo}
                     />
@@ -2001,21 +2001,59 @@ export default function Home() {
                 </label>
 
                 <div className="mt-3 grid grid-cols-5 gap-2">
-                  {opcionesCantidad.map((cantidad) => (
-                    <button
-                      key={cantidad}
-                      type="button"
-                      onClick={() => setCantidadPreguntas(cantidad)}
-                      className={`rounded-xl border px-3 py-3 text-sm font-black transition ${
-                        cantidadPreguntas === cantidad
-                          ? theme.optionActive
-                          : theme.optionInactive
-                      }`}
-                    >
-                      {cantidad}
-                    </button>
-                  ))}
+                  {opcionesCantidad.map((cantidad) => {
+                    // NUEVO: límite de plan gratuito. Como todavía no
+                    // existen planes de pago, esto bloquea visualmente
+                    // las cantidades que superarían el límite "free"
+                    // (20 en test/V-F/mixto, 5 en desarrollo). Cuando se
+                    // añadan planes, este booleano deberá depender del
+                    // plan real del usuario en vez de ser fijo.
+                    const esOpcionPremium =
+                      tipoPregunta === "desarrollo"
+                        ? cantidad > 5
+                        : cantidad > 20;
+
+                    return (
+                      <button
+                        key={cantidad}
+                        type="button"
+                        onClick={() => {
+                          if (esOpcionPremium) return;
+                          setCantidadPreguntas(cantidad);
+                        }}
+                        disabled={esOpcionPremium}
+                        title={
+                          esOpcionPremium
+                            ? "Disponible en planes de pago próximamente"
+                            : undefined
+                        }
+                        className={`relative rounded-xl border px-3 py-3 text-sm font-black transition ${
+                          esOpcionPremium
+                            ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-60 hover:border-slate-200 hover:bg-slate-100"
+                            : cantidadPreguntas === cantidad
+                            ? theme.optionActive
+                            : theme.optionInactive
+                        }`}
+                      >
+                        {cantidad}
+                        {esOpcionPremium && (
+                          <span className="absolute -right-1 -top-1 text-[10px]">
+                            🔒
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
+
+                {(tipoPregunta === "desarrollo"
+                  ? opcionesCantidad.some((cantidad) => cantidad > 5)
+                  : opcionesCantidad.some((cantidad) => cantidad > 20)) && (
+                  <p className={`mt-2 text-xs ${theme.mutedText}`}>
+                    🔒 Las cantidades superiores están disponibles en planes
+                    de pago próximamente.
+                  </p>
+                )}
               </div>
 
               <button

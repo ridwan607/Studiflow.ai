@@ -1,4 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
+import { obtenerOCrearDeviceId } from "@/lib/device-id";
+import {
+  tieneExamenEnVentanaActual,
+  validarCantidadPreguntas,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -134,7 +139,16 @@ ${textoRoto.slice(0, 30000)}
 }
 
 async function llamarGemini(prompt: string, temperature = 0.2) {
-  const modelos = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
+  // CAMBIO: orden reordenado de barato -> caro (ver conversación previa
+  // sobre coste por modelo). gemini-2.5-flash-lite es el más barato y de
+  // sobra para esta tarea de corrección estructurada; los modelos caros
+  // quedan solo como último recurso si los baratos fallan o saturan.
+  const modelos = [
+    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-3.5-flash",
+  ];
 
   let ultimoError = "";
 
@@ -212,10 +226,51 @@ export async function POST(request: Request) {
       );
     }
 
+    // ──────────────────────────────────────────────────────────
+    // NUEVO 1/2: límite de cantidad para plan gratuito (5 preguntas de
+    // desarrollo). Sustituye el límite genérico de 10 que había antes:
+    // ahora 10 sigue siendo el tope absoluto del endpoint (protección
+    // técnica), pero el límite real de plan gratuito es 5.
+    // ──────────────────────────────────────────────────────────
     if (preguntas.length > 10) {
       return Response.json(
         { error: "No se pueden corregir más de 10 preguntas de desarrollo." },
         { status: 400 }
+      );
+    }
+
+    const validacionCantidad = validarCantidadPreguntas(
+      preguntas.length,
+      "desarrollo"
+    );
+
+    if (!validacionCantidad.permitido) {
+      return Response.json(
+        {
+          error: `Los planes gratuitos pueden corregir hasta ${validacionCantidad.limite} preguntas de desarrollo por examen. Hazte Premium para corregir más.`,
+        },
+        { status: 403 }
+      );
+    }
+
+    // ──────────────────────────────────────────────────────────
+    // NUEVO 2/2: verificación de pertenencia (NO consume cupo de
+    // exámenes). Corregir desarrollo no gasta un examen del límite de
+    // 3 cada 3 días porque ya pertenece a un examen que se generó y
+    // "pagó" su cupo. Pero exigimos que el dispositivo tenga al menos
+    // un examen consumido en su ventana actual, para que nadie llame a
+    // este endpoint sin haber generado nunca un examen.
+    // ──────────────────────────────────────────────────────────
+    const { deviceId } = await obtenerOCrearDeviceId();
+    const puedeCorregir = await tieneExamenEnVentanaActual(deviceId);
+
+    if (!puedeCorregir) {
+      return Response.json(
+        {
+          error:
+            "No se ha encontrado ningún examen generado recientemente desde este dispositivo. Genera un simulacro primero.",
+        },
+        { status: 403 }
       );
     }
 
