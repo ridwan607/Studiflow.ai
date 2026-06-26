@@ -1,519 +1,649 @@
-import { obtenerOCrearDeviceId } from "@/lib/device-id";
-import {
-  consumirIntentoExamen,
-  validarCantidadPreguntas,
-  LIMITE_EXAMENES_VENTANA,
-} from "@/lib/rate-limit";
+import { GoogleGenAI } from "@google/genai";
 
-type TipoPregunta = "test" | "verdadero_falso" | "mixto";
+type TipoPregunta = "test" | "verdadero_falso" | "mixto" | "desarrollo";
+type ModoCreacion = "pdf" | "tema";
+type NivelTema = "basico" | "medio" | "avanzado";
 
 type Pregunta = {
-  tipo: Exclude<TipoPregunta, "mixto">;
+  tipo: "test" | "verdadero_falso" | "desarrollo";
   pregunta: string;
   opciones: string[];
   respuesta: string;
   explicacion: string;
+  puntosClave?: string[];
+  criteriosCorreccion?: string[];
 };
 
-const MAX_TEXT_LENGTH = 20000;
+type ResultadoGemini = {
+  resumen: string;
+  preguntas: Pregunta[];
+  palabrasClave: string[];
+  aviso?: string | null;
+  chunksTotales?: number;
+  chunksUsados?: number;
+  caracteresUsados?: number;
+};
+
+const MAX_TEXT_LENGTH = 120000;
+const CHUNK_SIZE = 12000;
+const CHUNK_OVERLAP = 600;
+const MAX_OUTPUT_TOKENS = 12000;
+
+const modelos = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+});
 
 function limpiarTexto(texto: string) {
+  return texto.replace(/\s+/g, " ").trim().slice(0, MAX_TEXT_LENGTH);
+}
+
+function crearChunks(texto: string) {
+  const textoLimpio = limpiarTexto(texto);
+  const chunks: string[] = [];
+
+  let inicio = 0;
+
+  while (inicio < textoLimpio.length) {
+    const fin = Math.min(inicio + CHUNK_SIZE, textoLimpio.length);
+    chunks.push(textoLimpio.slice(inicio, fin));
+
+    if (fin >= textoLimpio.length) break;
+
+    inicio = Math.max(0, fin - CHUNK_OVERLAP);
+  }
+
+  return chunks;
+}
+
+function extraerJson(texto: string) {
   return texto
-    .replace(/--\s*\d+\s*of\s*\d+\s*--/g, "")
-    .replace(/\s+/g, " ")
+    .replace(/^```json/i, "")
+    .replace(/^```/i, "")
+    .replace(/```$/i, "")
     .trim();
 }
 
-function obtenerFrases(texto: string) {
-  const frases = texto
-    .split(/(?<=[.!?])\s+/)
-    .map((frase) =>
-      frase
-        .replace(/\s+/g, " ")
-        .replace(/^[\d\s\-–—.)]+/, "")
-        .trim()
-    )
-    .filter((frase) => frase.length > 70 && frase.length < 260)
-    .filter((frase) => /[a-záéíóúñ]/i.test(frase));
+async function repararJsonConGemini(textoRoto: string) {
+  const prompt = `
+Tienes que reparar este JSON para que sea JSON válido.
 
-  return Array.from(new Set(frases));
+Reglas:
+- Devuelve SOLO JSON válido.
+- No añadas explicaciones.
+- Mantén esta estructura:
+{
+  "resumen": "string",
+  "palabrasClave": ["string"],
+  "aviso": "string o null",
+  "preguntas": [
+    {
+      "tipo": "test | verdadero_falso | desarrollo",
+      "pregunta": "string",
+      "opciones": ["string"],
+      "respuesta": "string",
+      "explicacion": "string",
+      "puntosClave": ["string"],
+      "criteriosCorreccion": ["string"]
+    }
+  ]
 }
 
-function obtenerPalabrasClave(texto: string) {
-  const palabrasProhibidas = new Set([
-    "para",
-    "como",
-    "este",
-    "esta",
-    "estos",
-    "estas",
-    "desde",
-    "donde",
-    "cuando",
-    "porque",
-    "sobre",
-    "entre",
-    "también",
-    "puede",
-    "pueden",
-    "ser",
-    "son",
-    "una",
-    "uno",
-    "unos",
-    "unas",
-    "los",
-    "las",
-    "del",
-    "con",
-    "por",
-    "que",
-    "se",
-    "en",
-    "la",
-    "el",
-    "de",
-    "y",
-    "o",
-    "un",
-    "sus",
-    "más",
-    "sin",
-    "han",
-    "hay",
-    "muy",
-    "todo",
-    "todos",
-    "cada",
-    "esto",
-    "esa",
-    "ese",
-    "esas",
-    "esos",
-    "así",
-    "solo",
-    "forma",
-    "parte",
-    "caso",
-    "tipo",
-    "través",
-    "mediante",
-    "tener",
-    "tiene",
-    "debe",
-    "deben",
-  ]);
+JSON roto:
+${textoRoto}
+`;
 
-  const palabras = texto
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, "")
-    .split(/\s+/)
-    .filter(
-      (palabra) => palabra.length > 4 && !palabrasProhibidas.has(palabra)
-    );
+  for (const modelo of modelos) {
+    const response = await ai.models.generateContent({
+      model: modelo,
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        temperature: 0,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+      },
+    });
 
-  const conteo = new Map<string, number>();
+    const texto = response.text ?? "";
 
-  for (const palabra of palabras) {
-    conteo.set(palabra, (conteo.get(palabra) || 0) + 1);
-  }
-
-  return Array.from(conteo.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 20)
-    .map(([palabra]) => palabra);
-}
-
-function mezclarArray<T>(array: T[]): T[] {
-  const copia = [...array];
-
-  for (let i = copia.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copia[i], copia[j]] = [copia[j], copia[i]];
-  }
-
-  return copia;
-}
-
-function recortarOpcion(texto: string) {
-  const limpio = texto.replace(/\s+/g, " ").trim();
-
-  if (limpio.length <= 170) {
-    return limpio;
-  }
-
-  return `${limpio.slice(0, 167).trim()}...`;
-}
-
-function normalizarComparacion(texto: string) {
-  return texto
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function obtenerFrasesRelacionadas(
-  frases: string[],
-  keyword: string,
-  fraseCorrecta: string
-) {
-  const keywordNormalizada = keyword.toLowerCase();
-
-  const relacionadas = frases.filter((frase) => {
-    const fraseNormalizada = frase.toLowerCase();
-
-    return (
-      frase !== fraseCorrecta &&
-      fraseNormalizada.includes(keywordNormalizada)
-    );
-  });
-
-  const restantes = frases.filter((frase) => frase !== fraseCorrecta);
-
-  return [...relacionadas, ...restantes];
-}
-
-function generarOpcionesDesdeDocumento(
-  frases: string[],
-  fraseCorrecta: string,
-  keyword: string
-) {
-  const respuestaCorrecta = recortarOpcion(fraseCorrecta);
-
-  const candidatas = obtenerFrasesRelacionadas(frases, keyword, fraseCorrecta)
-    .map(recortarOpcion)
-    .filter((opcion) => opcion.length > 40)
-    .filter(
-      (opcion) =>
-        normalizarComparacion(opcion) !==
-        normalizarComparacion(respuestaCorrecta)
-    );
-
-  const opcionesUnicas = Array.from(new Set(candidatas));
-  const distractores = opcionesUnicas.slice(0, 3);
-
-  while (distractores.length < 3) {
-    const alternativasReserva = [
-      "El documento no presenta esta idea como uno de sus puntos principales.",
-      "Esta afirmación no resume correctamente el contenido tratado en el documento.",
-      "La afirmación mezcla conceptos, pero no representa la idea central del apartado.",
-    ];
-
-    const alternativa = alternativasReserva[distractores.length];
-
-    if (!distractores.includes(alternativa)) {
-      distractores.push(alternativa);
-    } else {
-      break;
+    if (texto.trim()) {
+      return texto;
     }
   }
 
-  return mezclarArray([respuestaCorrecta, ...distractores]);
+  throw new Error("No se pudo reparar el JSON devuelto por la IA.");
 }
 
-function generarResumen(frases: string[], palabrasClave: string[]) {
-  const puntos = frases.slice(0, 7);
+async function parsearRespuestaGemini(texto: string): Promise<ResultadoGemini> {
+  const limpio = extraerJson(texto);
+
+  try {
+    return JSON.parse(limpio);
+  } catch {
+    const reparado = await repararJsonConGemini(limpio);
+    return JSON.parse(extraerJson(reparado));
+  }
+}
+
+function normalizarRespuesta(valor: unknown) {
+  if (typeof valor !== "string") return "";
+  return valor.trim();
+}
+
+function validarPregunta(pregunta: Pregunta): Pregunta | null {
+  if (!pregunta || typeof pregunta !== "object") return null;
+
+  const tipo = pregunta.tipo;
+  const textoPregunta = normalizarRespuesta(pregunta.pregunta);
+  const respuesta = normalizarRespuesta(pregunta.respuesta);
+  const explicacion = normalizarRespuesta(pregunta.explicacion);
+
+  if (!textoPregunta || !respuesta || !explicacion) return null;
+
+  if (tipo === "test") {
+    const opciones = Array.isArray(pregunta.opciones)
+      ? pregunta.opciones.map(normalizarRespuesta).filter(Boolean)
+      : [];
+
+    const opcionesUnicas = Array.from(new Set(opciones)).slice(0, 4);
+
+    if (opcionesUnicas.length !== 4) return null;
+    if (!opcionesUnicas.includes(respuesta)) return null;
+
+    return {
+      tipo: "test",
+      pregunta: textoPregunta,
+      opciones: opcionesUnicas,
+      respuesta,
+      explicacion,
+      puntosClave: [],
+      criteriosCorreccion: [],
+    };
+  }
+
+  if (tipo === "verdadero_falso") {
+    const respuestaNormalizada = respuesta.toLowerCase();
+
+    let respuestaFinal = "";
+
+    if (respuestaNormalizada.includes("verdadero")) {
+      respuestaFinal = "Verdadero";
+    }
+
+    if (respuestaNormalizada.includes("falso")) {
+      respuestaFinal = "Falso";
+    }
+
+    if (!respuestaFinal) return null;
+
+    return {
+      tipo: "verdadero_falso",
+      pregunta: textoPregunta,
+      opciones: ["Verdadero", "Falso"],
+      respuesta: respuestaFinal,
+      explicacion,
+      puntosClave: [],
+      criteriosCorreccion: [],
+    };
+  }
+
+  if (tipo === "desarrollo") {
+    const puntosClave = Array.isArray(pregunta.puntosClave)
+      ? pregunta.puntosClave.map(normalizarRespuesta).filter(Boolean)
+      : [];
+
+    const criteriosCorreccion = Array.isArray(pregunta.criteriosCorreccion)
+      ? pregunta.criteriosCorreccion.map(normalizarRespuesta).filter(Boolean)
+      : [];
+
+    return {
+      tipo: "desarrollo",
+      pregunta: textoPregunta,
+      opciones: [],
+      respuesta,
+      explicacion,
+      puntosClave:
+        puntosClave.length > 0
+          ? puntosClave
+          : ["Define el concepto principal", "Explica los puntos clave"],
+      criteriosCorreccion:
+        criteriosCorreccion.length > 0
+          ? criteriosCorreccion
+          : [
+              "Exactitud conceptual",
+              "Claridad de la explicación",
+              "Uso de términos adecuados",
+            ],
+    };
+  }
+
+  return null;
+}
+
+function validarResultado(
+  resultado: ResultadoGemini,
+  cantidadPreguntas: number,
+  tipoPregunta: TipoPregunta
+): ResultadoGemini {
+  const preguntasEntrada = Array.isArray(resultado.preguntas)
+    ? resultado.preguntas
+    : [];
+
+  let preguntas = preguntasEntrada
+    .map(validarPregunta)
+    .filter((pregunta): pregunta is Pregunta => Boolean(pregunta));
+
+  if (tipoPregunta === "test") {
+    preguntas = preguntas.filter((pregunta) => pregunta.tipo === "test");
+  }
+
+  if (tipoPregunta === "verdadero_falso") {
+    preguntas = preguntas.filter(
+      (pregunta) => pregunta.tipo === "verdadero_falso"
+    );
+  }
+
+  if (tipoPregunta === "desarrollo") {
+    preguntas = preguntas.filter((pregunta) => pregunta.tipo === "desarrollo");
+  }
+
+  if (tipoPregunta === "mixto") {
+    preguntas = preguntas.filter((pregunta) =>
+      ["test", "verdadero_falso", "desarrollo"].includes(pregunta.tipo)
+    );
+  }
+
+  preguntas = preguntas.slice(0, cantidadPreguntas);
+
+  if (preguntas.length === 0) {
+    throw new Error(
+      "La IA no ha generado preguntas válidas. Inténtalo de nuevo."
+    );
+  }
+
+  const palabrasClave = Array.isArray(resultado.palabrasClave)
+    ? resultado.palabrasClave.map(normalizarRespuesta).filter(Boolean).slice(0, 12)
+    : [];
+
+  return {
+    resumen:
+      normalizarRespuesta(resultado.resumen) ||
+      "Resumen generado automáticamente a partir del contenido indicado.",
+    palabrasClave,
+    aviso: resultado.aviso ?? null,
+    preguntas,
+    chunksTotales: resultado.chunksTotales,
+    chunksUsados: resultado.chunksUsados,
+    caracteresUsados: resultado.caracteresUsados,
+  };
+}
+
+function obtenerInstruccionesNivel(nivel: NivelTema) {
+  if (nivel === "basico") {
+    return `
+Nivel BÁSICO:
+- Preguntas centradas en definiciones, conceptos esenciales y comprensión directa.
+- Evita casos demasiado complejos.
+- Usa lenguaje claro.
+- Las preguntas deben servir para comprobar si el estudiante entiende lo principal.
+`;
+  }
+
+  if (nivel === "avanzado") {
+    return `
+Nivel AVANZADO:
+- Preguntas más exigentes, con casos prácticos, matices y comparaciones.
+- Incluye distractores realistas en tipo test.
+- Las preguntas deben requerir análisis, no solo memoria.
+- En desarrollo, pide justificar y relacionar conceptos.
+`;
+  }
 
   return `
-Resumen generado automáticamente:
-
-El documento parece tratar principalmente sobre: ${palabrasClave
-    .slice(0, 8)
-    .join(", ")}.
-
-Puntos principales:
-
-${puntos.map((frase, index) => `${index + 1}. ${frase}`).join("\n")}
+Nivel MEDIO:
+- Preguntas equilibradas entre teoría y aplicación.
+- Incluye definiciones, relaciones entre conceptos y pequeños casos.
+- Dificultad similar a un examen universitario estándar.
 `;
 }
 
-function generarPreguntaTest(
-  frases: string[],
-  frase: string,
-  keyword: string,
-  index: number
-): Pregunta {
-  const respuestaCorrecta = recortarOpcion(frase);
-  const opciones = generarOpcionesDesdeDocumento(frases, frase, keyword);
-
-  const plantillas = [
-    `Según el documento, ¿cuál de estas afirmaciones está más relacionada con "${keyword}"?`,
-    `¿Qué afirmación resume mejor una idea del documento sobre "${keyword}"?`,
-    `A partir del contenido del documento, selecciona la afirmación correcta relacionada con "${keyword}".`,
-    `¿Cuál de las siguientes opciones aparece mejor apoyada por el documento?`,
-    `Según el contenido del documento, ¿qué opción es la más adecuada?`,
-    `¿Cuál de estas afirmaciones se corresponde mejor con el documento?`,
-  ];
-
-  return {
-    tipo: "test",
-    pregunta: plantillas[index % plantillas.length],
-    opciones,
-    respuesta: respuestaCorrecta,
-    explicacion:
-      "La respuesta correcta se ha extraído directamente de una frase del documento. Las otras opciones pueden parecer relacionadas, pero no son la afirmación concreta usada como base para esta pregunta.",
-  };
-}
-
-function crearFraseFalsa(frase: string, keyword: string, index: number) {
-  const fraseRecortada = recortarOpcion(frase);
-
-  const falsas = [
-    `El documento indica que "${keyword}" no tiene relación con el tema principal tratado.`,
-    `Según el documento, el concepto "${keyword}" se utiliza únicamente como ejemplo secundario y no afecta al contenido principal.`,
-    `El documento afirma que la idea siguiente es incorrecta: ${fraseRecortada}`,
-    `El documento sostiene que "${keyword}" no aparece vinculado a ninguna explicación relevante.`,
-  ];
-
-  return falsas[index % falsas.length];
-}
-
-function generarPreguntaVerdaderoFalso(
-  frase: string,
-  keyword: string,
-  index: number
-): Pregunta {
-  const esVerdadera = index % 2 === 0;
-
-  if (esVerdadera) {
-    return {
-      tipo: "verdadero_falso",
-      pregunta: `Verdadero o falso: ${recortarOpcion(frase)}`,
-      opciones: ["Verdadero", "Falso"],
-      respuesta: "Verdadero",
-      explicacion:
-        "La afirmación es verdadera porque procede de una frase detectada dentro del propio documento.",
-    };
+function instruccionesTipoPregunta(
+  tipoPregunta: TipoPregunta,
+  cantidadPreguntas: number
+) {
+  if (tipoPregunta === "test") {
+    return `
+Genera exactamente ${cantidadPreguntas} preguntas tipo test.
+Cada pregunta debe tener:
+- tipo: "test"
+- 4 opciones
+- 1 respuesta correcta exactamente igual a una de las opciones
+- explicación breve
+`;
   }
 
-  return {
-    tipo: "verdadero_falso",
-    pregunta: `Verdadero o falso: ${crearFraseFalsa(frase, keyword, index)}`,
-    opciones: ["Verdadero", "Falso"],
-    respuesta: "Falso",
-    explicacion:
-      "La afirmación es falsa porque contradice o distorsiona la relación del concepto con el contenido del documento.",
-  };
+  if (tipoPregunta === "verdadero_falso") {
+    return `
+Genera exactamente ${cantidadPreguntas} preguntas de verdadero/falso.
+Cada pregunta debe tener:
+- tipo: "verdadero_falso"
+- opciones: ["Verdadero", "Falso"]
+- respuesta: "Verdadero" o "Falso"
+- explicación breve
+`;
+  }
+
+  if (tipoPregunta === "desarrollo") {
+    return `
+Genera exactamente ${cantidadPreguntas} preguntas de desarrollo.
+Cada pregunta debe tener:
+- tipo: "desarrollo"
+- opciones: []
+- respuesta ideal amplia y clara
+- explicación breve
+- puntosClave
+- criteriosCorreccion
+`;
+  }
+
+  return `
+Genera exactamente ${cantidadPreguntas} preguntas mixtas.
+Debe haber una mezcla de:
+- tipo test
+- verdadero/falso
+- algunas de desarrollo
+
+Reglas del modo mixto:
+- Aproximadamente un 20% deben ser de desarrollo.
+- No pongas todas las de desarrollo juntas.
+- Las de test deben tener 4 opciones.
+- Las de verdadero/falso deben tener opciones ["Verdadero", "Falso"].
+- Las de desarrollo deben tener opciones [] y respuesta ideal.
+`;
 }
 
-function ordenarFrasesParaPreguntas(frases: string[], palabrasClave: string[]) {
-  const frasesConPuntuacion = frases.map((frase) => {
-    const fraseLower = frase.toLowerCase();
+function crearPromptPDF({
+  texto,
+  cantidadPreguntas,
+  tipoPregunta,
+}: {
+  texto: string;
+  cantidadPreguntas: number;
+  tipoPregunta: TipoPregunta;
+}) {
+  return `
+Eres StudyFlow AI, un generador de simulacros de examen para estudiantes.
 
-    const puntuacion = palabrasClave.reduce((total, palabra) => {
-      return fraseLower.includes(palabra.toLowerCase()) ? total + 1 : total;
-    }, 0);
+Tienes que generar un simulacro basándote EXCLUSIVAMENTE en el contenido del PDF proporcionado.
 
-    return {
-      frase,
-      puntuacion,
-    };
-  });
+Contenido del PDF:
+"""
+${texto}
+"""
 
-  return frasesConPuntuacion
-    .sort((a, b) => b.puntuacion - a.puntuacion)
-    .map((item) => item.frase);
-}
+${instruccionesTipoPregunta(tipoPregunta, cantidadPreguntas)}
 
-function generarPreguntas(
-  frases: string[],
-  palabrasClave: string[],
-  cantidad: number,
-  tipoPregunta: TipoPregunta
-): Pregunta[] {
-  const preguntas: Pregunta[] = [];
-  const frasesOrdenadas = ordenarFrasesParaPreguntas(frases, palabrasClave);
+Devuelve SOLO JSON válido con esta estructura exacta:
 
-  const frasesUsadas = new Set<string>();
-  const preguntasUsadas = new Set<string>();
-
-  const normalizar = (texto: string) =>
-    texto
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]/gu, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-  for (let i = 0; i < frasesOrdenadas.length; i++) {
-    if (preguntas.length >= cantidad) break;
-
-    const frase = frasesOrdenadas[i];
-    const fraseNormalizada = normalizar(frase);
-
-    if (frasesUsadas.has(fraseNormalizada)) {
-      continue;
+{
+  "resumen": "Resumen claro del contenido usado para generar el examen.",
+  "palabrasClave": ["palabra 1", "palabra 2", "palabra 3"],
+  "aviso": null,
+  "preguntas": [
+    {
+      "tipo": "test",
+      "pregunta": "Pregunta aquí",
+      "opciones": ["A", "B", "C", "D"],
+      "respuesta": "A",
+      "explicacion": "Explicación breve",
+      "puntosClave": [],
+      "criteriosCorreccion": []
     }
+  ]
+}
 
-    const keyword =
-      palabrasClave[preguntas.length % palabrasClave.length] ||
-      "concepto principal";
+Reglas:
+- No inventes datos que no estén en el PDF.
+- No menciones que eres una IA.
+- No metas markdown.
+- No devuelvas texto fuera del JSON.
+`;
+}
 
-    let nuevaPregunta: Pregunta;
+function crearPromptTema({
+  tema,
+  nivel,
+  instruccionesTema,
+  cantidadPreguntas,
+  tipoPregunta,
+}: {
+  tema: string;
+  nivel: NivelTema;
+  instruccionesTema: string;
+  cantidadPreguntas: number;
+  tipoPregunta: TipoPregunta;
+}) {
+  return `
+Eres StudyFlow AI, un generador de simulacros de examen para estudiantes.
 
-    if (tipoPregunta === "test") {
-      nuevaPregunta = generarPreguntaTest(
-        frasesOrdenadas,
-        frase,
-        keyword,
-        preguntas.length
-      );
-    } else if (tipoPregunta === "verdadero_falso") {
-      nuevaPregunta = generarPreguntaVerdaderoFalso(
-        frase,
-        keyword,
-        preguntas.length
-      );
-    } else {
-      if (preguntas.length % 2 === 0) {
-        nuevaPregunta = generarPreguntaTest(
-          frasesOrdenadas,
-          frase,
-          keyword,
-          preguntas.length
-        );
-      } else {
-        nuevaPregunta = generarPreguntaVerdaderoFalso(
-          frase,
-          keyword,
-          preguntas.length
-        );
+El usuario NO ha subido PDF. Por tanto, debes generar el examen usando conocimiento general fiable sobre el tema.
+
+Tema:
+"""
+${tema}
+"""
+
+Nivel elegido:
+${nivel.toUpperCase()}
+
+${obtenerInstruccionesNivel(nivel)}
+
+Instrucciones opcionales del usuario:
+"""
+${instruccionesTema || "Sin instrucciones adicionales."}
+"""
+
+${instruccionesTipoPregunta(tipoPregunta, cantidadPreguntas)}
+
+Devuelve SOLO JSON válido con esta estructura exacta:
+
+{
+  "resumen": "Resumen claro del tema y del enfoque del examen.",
+  "palabrasClave": ["palabra 1", "palabra 2", "palabra 3"],
+  "aviso": "Este examen se ha generado con conocimiento general porque no se ha subido un PDF. Puede no coincidir exactamente con tu temario.",
+  "preguntas": [
+    {
+      "tipo": "test",
+      "pregunta": "Pregunta aquí",
+      "opciones": ["A", "B", "C", "D"],
+      "respuesta": "A",
+      "explicacion": "Explicación breve",
+      "puntosClave": [],
+      "criteriosCorreccion": []
+    }
+  ]
+}
+
+Reglas:
+- No digas que no tienes PDF salvo en el campo aviso.
+- No inventes referencias bibliográficas.
+- Genera preguntas útiles para estudiar.
+- Ajusta la dificultad al nivel elegido.
+- No metas markdown.
+- No devuelvas texto fuera del JSON.
+`;
+}
+
+async function generarConGemini(prompt: string) {
+  let ultimoError: unknown = null;
+
+  for (const modelo of modelos) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelo,
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          temperature: 0.7,
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+        },
+      });
+
+      const texto = response.text ?? "";
+
+      if (!texto.trim()) {
+        throw new Error("Gemini ha devuelto una respuesta vacía.");
       }
+
+      return texto;
+    } catch (error) {
+      ultimoError = error;
+      console.error(`Error con modelo ${modelo}:`, error);
     }
-
-    const preguntaNormalizada = normalizar(nuevaPregunta.pregunta);
-
-    if (preguntasUsadas.has(preguntaNormalizada)) {
-      continue;
-    }
-
-    frasesUsadas.add(fraseNormalizada);
-    preguntasUsadas.add(preguntaNormalizada);
-    preguntas.push(nuevaPregunta);
   }
 
-  return preguntas;
+  throw ultimoError instanceof Error
+    ? ultimoError
+    : new Error("No se pudo generar el simulacro con Gemini.");
+}
+
+function cantidadValida(tipoPregunta: TipoPregunta, cantidad: number) {
+  const cantidadesValidas =
+    tipoPregunta === "desarrollo" ? [3, 5, 10] : [10, 20, 25, 30, 50];
+
+  if (cantidadesValidas.includes(cantidad)) return cantidad;
+
+  return tipoPregunta === "desarrollo" ? 3 : 10;
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    const origin = request.headers.get("origin") ?? "";
+    const allowed = ["https://studiflow-ai.vercel.app", "http://localhost:3000"];
 
-    const texto = body.texto;
-    const cantidadPreguntas = Number(body.cantidadPreguntas) || 10;
-    const tipoPreguntaBody = body.tipoPregunta;
-
-    const tipoPregunta: TipoPregunta =
-      tipoPreguntaBody === "verdadero_falso" ||
-      tipoPreguntaBody === "mixto" ||
-      tipoPreguntaBody === "test"
-        ? tipoPreguntaBody
-        : "test";
-
-    const cantidadValida = [10, 20, 25, 30, 50].includes(cantidadPreguntas)
-      ? cantidadPreguntas
-      : 10;
-
-    // ──────────────────────────────────────────────────────────
-    // NUEVO 1/2: límite de cantidad de preguntas para plan gratuito.
-    //
-    // Se comprueba ANTES del rate limiting de exámenes y ANTES de leer
-    // el texto/PDF, porque es un rechazo "gratis": no consume ni un
-    // examen del cupo de 3 cada 3 días si el usuario simplemente pidió
-    // una cantidad que no le corresponde a su plan. Así no penalizamos
-    // al usuario por un intento que de todas formas se va a rechazar.
-    // ──────────────────────────────────────────────────────────
-    const validacionCantidad = validarCantidadPreguntas(
-      cantidadValida,
-      tipoPregunta
-    );
-
-    if (!validacionCantidad.permitido) {
-      return Response.json(
-        {
-          error: `Los planes gratuitos pueden generar hasta ${validacionCantidad.limite} preguntas de este tipo. Hazte Premium para desbloquear más preguntas por examen.`,
-        },
-        { status: 403 }
-      );
+    if (!allowed.includes(origin)) {
+      return Response.json({ error: "No autorizado." }, { status: 403 });
     }
-
-    // ──────────────────────────────────────────────────────────
-    // NUEVO 2/2: límite de 3 exámenes cada 3 días por dispositivo.
-    //
-    // Se aplica DESPUÉS de validar la cantidad (para no gastar cupo en
-    // peticiones que se iban a rechazar igualmente) y ANTES de procesar
-    // el texto, que es la parte más costosa en tiempo de CPU.
-    // ──────────────────────────────────────────────────────────
-    const { deviceId } = await obtenerOCrearDeviceId();
-    const rateLimit = await consumirIntentoExamen(deviceId);
-
-    if (!rateLimit.permitido) {
-      const horas = Math.ceil(rateLimit.segundosHastaReset / 3600);
-      const dias = Math.ceil(horas / 24);
-
-      const tiempoLegible =
-        horas <= 1
-          ? "menos de 1 hora"
-          : horas < 24
-          ? `${horas} horas`
-          : `${dias} ${dias === 1 ? "día" : "días"}`;
-
-      return Response.json(
-        {
-          error: `Has alcanzado el límite de ${LIMITE_EXAMENES_VENTANA} exámenes gratuitos cada 3 días. Podrás generar más en aproximadamente ${tiempoLegible}.`,
-        },
-        { status: 429 }
-      );
-    }
-
-    if (!texto || typeof texto !== "string") {
-      return Response.json(
-        { error: "No se ha recibido texto válido." },
-        { status: 400 }
-      );
-    }
-
-    const textoLimpio = limpiarTexto(texto).slice(0, MAX_TEXT_LENGTH);
-    const frases = obtenerFrases(textoLimpio);
-    const palabrasClave = obtenerPalabrasClave(textoLimpio);
-
-    if (frases.length < 4) {
+    if (!process.env.GEMINI_API_KEY) {
       return Response.json(
         {
           error:
-            "No hay suficiente texto útil para generar preguntas. Prueba con un PDF más claro o con más contenido seleccionable.",
+            "No se ha encontrado GEMINI_API_KEY en .env.local. Revisa el archivo y reinicia el servidor.",
         },
-        { status: 400 }
+        { status: 500 }
       );
     }
 
-    const preguntasGeneradas = generarPreguntas(
-      frases,
-      palabrasClave,
-      cantidadValida,
+    const body = await request.json();
+
+    const modo: ModoCreacion = body.modo === "tema" ? "tema" : "pdf";
+
+    const tipoPregunta: TipoPregunta = [
+      "test",
+      "verdadero_falso",
+      "mixto",
+      "desarrollo",
+    ].includes(body.tipoPregunta)
+      ? body.tipoPregunta
+      : "test";
+
+    const cantidadPreguntas = cantidadValida(
+      tipoPregunta,
+      Number(body.cantidadPreguntas)
+    );
+
+    let prompt = "";
+    let chunksTotales = 1;
+    let chunksUsados = 1;
+    let caracteresUsados = 0;
+
+    if (modo === "pdf") {
+      const texto = typeof body.texto === "string" ? body.texto : "";
+      const textoLimpio = limpiarTexto(texto);
+
+      if (textoLimpio.length < 500) {
+        return Response.json(
+          {
+            error:
+              "El texto extraído del PDF es demasiado corto para generar un simulacro.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const chunks = crearChunks(textoLimpio);
+      const textoUsado = chunks.join("\n\n--- CAMBIO DE FRAGMENTO ---\n\n");
+
+      chunksTotales = chunks.length;
+      chunksUsados = chunks.length;
+      caracteresUsados = textoUsado.length;
+
+      prompt = crearPromptPDF({
+        texto: textoUsado,
+        cantidadPreguntas,
+        tipoPregunta,
+      });
+    }
+
+    if (modo === "tema") {
+      const tema = typeof body.tema === "string" ? body.tema.trim() : "";
+      const instruccionesTema =
+        typeof body.instruccionesTema === "string"
+          ? body.instruccionesTema.trim()
+          : "";
+
+      const nivel: NivelTema = ["basico", "medio", "avanzado"].includes(
+        body.nivel
+      )
+        ? body.nivel
+        : "medio";
+
+      if (tema.length < 3) {
+        return Response.json(
+          {
+            error: "Escribe un tema válido para generar el examen.",
+          },
+          { status: 400 }
+        );
+      }
+
+      caracteresUsados = tema.length + instruccionesTema.length;
+
+      prompt = crearPromptTema({
+        tema,
+        nivel,
+        instruccionesTema,
+        cantidadPreguntas,
+        tipoPregunta,
+      });
+    }
+
+    const textoRespuesta = await generarConGemini(prompt);
+    const resultadoParseado = await parsearRespuestaGemini(textoRespuesta);
+
+    const resultadoValidado = validarResultado(
+      {
+        ...resultadoParseado,
+        chunksTotales,
+        chunksUsados,
+        caracteresUsados,
+      },
+      cantidadPreguntas,
       tipoPregunta
     );
 
-    return Response.json({
-      resumen: generarResumen(frases, palabrasClave),
-      preguntas: preguntasGeneradas,
-      palabrasClave,
-      aviso:
-        preguntasGeneradas.length < cantidadValida
-          ? `Solo se han podido generar ${preguntasGeneradas.length} preguntas distintas sin repetir contenido.`
-          : null,
-      // NUEVO: info de cupo restante, para que el frontend pueda
-      // mostrar "te quedan X de 3 exámenes" sin otra petición.
-      rateLimit: {
-        restantes: rateLimit.restantes,
-        limite: rateLimit.limite,
-      },
-    });
+    return Response.json(resultadoValidado);
   } catch (error) {
     console.error(error);
 
     return Response.json(
-      { error: "Error generando contenido." },
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Error desconocido generando el simulacro.",
+      },
       { status: 500 }
     );
   }
