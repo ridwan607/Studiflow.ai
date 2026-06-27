@@ -6,6 +6,7 @@ type TipoPregunta = "test" | "verdadero_falso" | "mixto" | "desarrollo";
 type ModoCreacion = "pdf" | "tema";
 type NivelTema = "basico" | "medio" | "avanzado";
 type PlanActual = "free" | "developer";
+type ModoPractica = "examen" | "estudio";
 
 const MAX_FILE_SIZE_MB = 50;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
@@ -79,8 +80,10 @@ export default function Home() {
 
   const [cantidadPreguntas, setCantidadPreguntas] = useState(10);
   const [tipoPregunta, setTipoPregunta] = useState<TipoPregunta>("test");
+  const [modoPractica, setModoPractica] = useState<ModoPractica>("examen");
 
   const [resultado, setResultado] = useState<ResultadoGemini | null>(null);
+  const [compartiendoReto, setCompartiendoReto] = useState(false);
   const [respuestas, setRespuestas] = useState<Record<number, string>>({});
   const [correccionesDesarrollo, setCorreccionesDesarrollo] = useState<
     Record<number, CorreccionDesarrollo>
@@ -93,6 +96,11 @@ export default function Home() {
   const [corregido, setCorregido] = useState(false);
   const [error, setError] = useState("");
   const [mensaje, setMensaje] = useState("");
+
+  const [opinionUsuario, setOpinionUsuario] = useState("");
+  const [enviandoOpinion, setEnviandoOpinion] = useState(false);
+  const [mensajeOpinion, setMensajeOpinion] = useState("");
+  const [errorOpinion, setErrorOpinion] = useState("");
 
   const [planActual, setPlanActual] = useState<PlanActual>("free");
   const [modalPlus, setModalPlus] = useState<{
@@ -200,7 +208,7 @@ export default function Home() {
     return preguntas.filter((pregunta, index) => {
       if (pregunta.tipo === "desarrollo") {
         const correccion = correccionesDesarrollo[index];
-        return correccion ? correccion.nota < 5 : false;
+        return correccion ? correccion.nota < 5 : true;
       }
 
       return respuestas[index] !== pregunta.respuesta;
@@ -224,8 +232,8 @@ export default function Home() {
     if (!corregido) return null;
 
     const numeroObjetivas = preguntasObjetivas.length;
+    const numeroDesarrollo = preguntasDesarrollo.length;
     const correcciones = Object.values(correccionesDesarrollo);
-    const numeroDesarrollo = correcciones.length;
 
     const puntosObjetivas = respuestasCorrectas;
     const puntosMaximosObjetivas = numeroObjetivas;
@@ -246,6 +254,7 @@ export default function Home() {
   }, [
     corregido,
     preguntasObjetivas.length,
+    preguntasDesarrollo.length,
     respuestasCorrectas,
     correccionesDesarrollo,
   ]);
@@ -832,20 +841,15 @@ export default function Home() {
   const corregirSimulacro = async () => {
     setError("");
 
-    const preguntasSinResponder = preguntas.filter((pregunta, index) => {
-      const respuesta = respuestas[index];
-
-      return !respuesta || respuesta.trim().length === 0;
-    });
-
-    if (preguntasSinResponder.length > 0) {
-      setError("Responde todas las preguntas antes de corregir.");
-      return;
-    }
-
     const preguntasDesarrolloConIndice = preguntas
       .map((pregunta, index) => ({ pregunta, index }))
-      .filter(({ pregunta }) => pregunta.tipo === "desarrollo");
+      .filter(({ pregunta, index }) => {
+        if (pregunta.tipo !== "desarrollo") return false;
+
+        const respuesta = respuestas[index];
+
+        return Boolean(respuesta && respuesta.trim().length > 0);
+      });
 
     if (preguntasDesarrolloConIndice.length === 0) {
       setCorregido(true);
@@ -1018,6 +1022,97 @@ export default function Home() {
     enlace.click();
 
     URL.revokeObjectURL(url);
+  };
+
+  const retarAmigo = async () => {
+  if (!resultado) return;
+
+  try {
+    setCompartiendoReto(true);
+    setError("");
+    setMensaje("Creando enlace del reto...");
+
+    const response = await fetch("/api/challenges", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        resultado,
+        tipo: tipoPregunta,
+        modo: modoCreacion,
+        titulo:
+          modoCreacion === "tema"
+            ? temaLibre || "Reto StudyFlow"
+            : archivo?.name || "Reto StudyFlow",
+      }),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "No se pudo crear el reto.");
+    }
+
+    await navigator.clipboard.writeText(data.url);
+
+    setMensaje(
+      "Enlace del reto copiado. Ahora puedes enviárselo a un amigo."
+    );
+  } catch (error) {
+    console.error(error);
+
+    setError(
+      error instanceof Error
+        ? error.message
+        : "Error desconocido creando el reto."
+    );
+  } finally {
+    setCompartiendoReto(false);
+  }
+};
+
+  const enviarOpinion = async () => {
+    if (opinionUsuario.trim().length < 3) {
+      setErrorOpinion("Escribe una opinión un poco más completa.");
+      return;
+    }
+
+    try {
+      setEnviandoOpinion(true);
+      setErrorOpinion("");
+      setMensajeOpinion("");
+
+      const response = await fetch("/api/feedback", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          opinion: opinionUsuario.trim(),
+          pagina: window.location.href,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "No se pudo enviar la opinión.");
+      }
+
+      setOpinionUsuario("");
+      setMensajeOpinion("Gracias. Tu opinión se ha enviado correctamente.");
+    } catch (error) {
+      console.error(error);
+
+      setErrorOpinion(
+        error instanceof Error
+          ? error.message
+          : "Error desconocido enviando la opinión."
+      );
+    } finally {
+      setEnviandoOpinion(false);
+    }
   };
 
   const descargarSoluciones = () => {
@@ -2248,6 +2343,50 @@ export default function Home() {
                 </div>
               </div>
 
+              <div className="mt-5">
+                <label className={`text-sm font-black ${theme.mutedText}`}>
+                  Modo de práctica
+                </label>
+
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  {[
+                    {
+                      id: "examen",
+                      titulo: "Modo examen",
+                      descripcion: "Responde y corrige al final.",
+                    },
+                    {
+                      id: "estudio",
+                      titulo: "Modo estudio",
+                      descripcion: "Ves la corrección y la explicación de cada pregunta al responder.",
+                    },
+                  ].map((modo) => (
+                    <button
+                      key={modo.id}
+                      type="button"
+                      onClick={() => {
+                        setModoPractica(modo.id as ModoPractica);
+                        setCorregido(false);
+                        setCorreccionesDesarrollo({});
+                        setError("");
+                      }}
+                      className={`rounded-2xl border p-3 text-left transition ${
+                        modoPractica === modo.id
+                          ? theme.optionActive
+                          : theme.optionInactive
+                      }`}
+                    >
+                      <span className="block text-sm font-black">
+                        {modo.titulo}
+                      </span>
+                      <span className="mt-1 block text-xs opacity-70">
+                        {modo.descripcion}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={generarSimulacro}
@@ -2411,6 +2550,20 @@ export default function Home() {
                       className={`rounded-xl border px-4 py-2 text-sm font-black transition ${theme.optionInactive}`}
                     >
                       Descargar examen
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={retarAmigo}
+                      disabled={!resultado || compartiendoReto}
+                      className="rounded-2xl border border-white/10 bg-white/10 px-5 py-3 text-sm font-black text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {compartiendoReto ? "Creando reto..." : (
+                        <>
+                          <span>🏆 Reta a un amigo</span>
+                          <span className="block text-xs font-normal opacity-75">Pulsa para copiar el enlace del reto y compártelo</span>
+                        </>
+                      )}
                     </button>
 
                     <button
@@ -2586,15 +2739,26 @@ export default function Home() {
                 <section className="mt-6 space-y-5">
                   {preguntas.map((pregunta, index) => {
                     const respuestaUsuario = respuestas[index];
+                    const tieneRespuesta = Boolean(
+                      respuestaUsuario && respuestaUsuario.trim().length > 0
+                    );
+                    const mostrarCorreccion =
+                      corregido || (modoPractica === "estudio" && tieneRespuesta);
+                    const bloquearRespuesta =
+                      corregido ||
+                      corrigiendoDesarrollo ||
+                      (modoPractica === "estudio" &&
+                        pregunta.tipo !== "desarrollo" &&
+                        tieneRespuesta);
 
                     const esCorrecta =
                       pregunta.tipo !== "desarrollo" &&
-                      corregido &&
+                      mostrarCorreccion &&
                       respuestaUsuario === pregunta.respuesta;
 
                     const esIncorrecta =
                       pregunta.tipo !== "desarrollo" &&
-                      corregido &&
+                      mostrarCorreccion &&
                       respuestaUsuario !== pregunta.respuesta;
 
                     const correccionDesarrollo = correccionesDesarrollo[index];
@@ -2640,7 +2804,7 @@ export default function Home() {
                               className={theme.textarea}
                             />
 
-                            {!corregido && (
+                            {!mostrarCorreccion && (
                               <p className={`mt-2 text-xs ${theme.softText}`}>
                                 Responde como en un examen real: define,
                                 explica y menciona los puntos clave.
@@ -2655,15 +2819,15 @@ export default function Home() {
 
                               let clase = theme.answerDefault;
 
-                              if (corregido && correcta) {
+                              if (mostrarCorreccion && correcta) {
                                 clase = theme.answerCorrect;
                               }
 
-                              if (corregido && seleccionada && !correcta) {
+                              if (mostrarCorreccion && seleccionada && !correcta) {
                                 clase = theme.answerWrong;
                               }
 
-                              if (!corregido && seleccionada) {
+                              if (!mostrarCorreccion && seleccionada) {
                                 clase = theme.optionActive;
                               }
 
@@ -2674,7 +2838,7 @@ export default function Home() {
                                   onClick={() =>
                                     responderPregunta(index, opcion)
                                   }
-                                  disabled={corregido}
+                                  disabled={bloquearRespuesta}
                                   className={`rounded-2xl border px-4 py-3 text-left text-sm font-semibold transition ${clase}`}
                                 >
                                   {opcion}
@@ -2684,7 +2848,7 @@ export default function Home() {
                           </div>
                         )}
 
-                        {corregido && pregunta.tipo !== "desarrollo" && (
+                        {mostrarCorreccion && pregunta.tipo !== "desarrollo" && (
                           <div
                             className={`mt-5 rounded-2xl border p-4 ${
                               esCorrecta
@@ -2711,7 +2875,7 @@ export default function Home() {
                           </div>
                         )}
 
-                        {corregido &&
+                        {mostrarCorreccion &&
                           pregunta.tipo === "desarrollo" &&
                           correccionDesarrollo && (
                             <div className="mt-5 rounded-2xl border border-purple-200 bg-purple-50 p-4 text-purple-900">
@@ -2775,6 +2939,35 @@ export default function Home() {
                               </div>
                             </div>
                           )}
+
+                        {mostrarCorreccion &&
+                          pregunta.tipo === "desarrollo" &&
+                          !correccionDesarrollo && (
+                            <div className="mt-5 rounded-2xl border border-blue-300/20 bg-blue-400/10 p-4 text-blue-100">
+                              <p className="text-lg font-black text-white">
+                                Respuesta ideal
+                              </p>
+
+                              <p className="mt-3 whitespace-pre-line text-sm leading-7">
+                                {pregunta.respuesta}
+                              </p>
+
+                              {pregunta.puntosClave &&
+                                pregunta.puntosClave.length > 0 && (
+                                  <div className="mt-4">
+                                    <p className="font-bold text-white">
+                                      Puntos clave
+                                    </p>
+
+                                    <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6">
+                                      {pregunta.puntosClave.map((punto) => (
+                                        <li key={punto}>{punto}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+                            </div>
+                          )}
                       </article>
                     );
                   })}
@@ -2789,6 +2982,8 @@ export default function Home() {
                   >
                     {corrigiendoDesarrollo
                       ? "Corrigiendo respuestas..."
+                      : modoPractica === "estudio"
+                      ? "Finalizar y ver nota"
                       : "Corregir simulacro"}
                   </button>
                 )}
@@ -2799,6 +2994,58 @@ export default function Home() {
 
 
       </section>
+
+      <section className="mx-auto mt-16 w-full max-w-5xl px-4 pb-12">
+  <div className="rounded-3xl border border-white/10 bg-white/10 p-6 shadow-2xl shadow-black/20 backdrop-blur">
+    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2F80FF] text-2xl shadow-lg shadow-blue-500/30">
+      💬
+    </div>
+
+    <h2 className="mt-5 text-center text-2xl font-black text-white">
+      Envíanos tu opinión sobre StudyFlow AI
+    </h2>
+
+    <p className="mx-auto mt-3 max-w-2xl text-center text-sm leading-7 text-blue-100/80">
+      ¿Qué mejorarías de la app? ¿Te han servido las preguntas? ¿Has encontrado
+      algún fallo? Escríbelo aquí de forma anónima.
+    </p>
+
+    <div className="mt-6 grid gap-4">
+      <textarea
+        value={opinionUsuario}
+        onChange={(event) => setOpinionUsuario(event.target.value)}
+        placeholder="Escribe aquí tu opinión, idea o problema..."
+        className="min-h-[150px] w-full rounded-2xl border border-white/10 bg-[#0B1433]/80 p-4 text-sm leading-7 text-white outline-none transition placeholder:text-blue-200/40 focus:border-blue-300 disabled:opacity-70"
+        disabled={enviandoOpinion}
+      />
+
+      {mensajeOpinion && (
+        <div className="rounded-2xl border border-emerald-300/20 bg-emerald-400/10 p-4 text-sm font-bold text-emerald-100">
+          {mensajeOpinion}
+        </div>
+      )}
+
+      {errorOpinion && (
+        <div className="rounded-2xl border border-red-300/20 bg-red-400/10 p-4 text-sm font-bold text-red-100">
+          {errorOpinion}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={enviarOpinion}
+        disabled={enviandoOpinion}
+        className="rounded-2xl bg-[#21D4A2] px-6 py-4 text-sm font-black text-[#061427] shadow-lg shadow-emerald-400/20 transition hover:bg-[#34E7B4] disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {enviandoOpinion ? "Enviando opinión..." : "Enviar opinión"}
+      </button>
+    </div>
+
+    <p className="mt-4 text-center text-xs text-blue-200/50">
+      Feedback anónimo. Solo se guarda el mensaje y la página desde la que se envió.
+    </p>
+  </div>
+</section>
     </main>
   );
 }
