@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Analytics } from "@vercel/analytics/next";
-import { SpeedInsights } from "@vercel/speed-insights/next"
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -16,11 +15,12 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://studiflow-ai.vercel.app"),
-  title: "StudyFlow AI - Simulacros de examen con tus apuntes",
+  title: "Apruébalo AI - Simulacros de examen con IA",
   description:
-    "Sube tus apuntes en PDF y genera simulacros de examen con preguntas tipo test, verdadero/falso, mixtas y redactadas corregidas con IA.",
+    "Apruébalo AI convierte tus apuntes en PDF o cualquier tema en simulacros de examen generados con IA.",
   keywords: [
-    "simulacros de examen",
+    "Apruébalo AI",
+    "simulacros de examen con IA",
     "generar test desde PDF",
     "preguntas de examen con IA",
     "estudiar con apuntes",
@@ -28,38 +28,21 @@ export const metadata: Metadata = {
     "preguntas tipo test",
     "corregir respuestas redactadas",
     "IA para estudiar",
-    "exámenes para estudiar",
-    "repasar exámenes",
-    "test para repasar",
-    "test para estudiar",
-    "preguntas de desarrollo",
-    "preguntas abiertas",
-    "respuestas redactadas",
-    "corregir respuestas con IA",
   ],
   openGraph: {
-    title: "StudyFlow AI - Simulacros de examen con tus apuntes",
+    title: "Apruébalo AI",
     description:
-      "Convierte tus apuntes en PDF en simulacros de examen corregidos con IA.",
+      "Convierte tus apuntes o cualquier tema en simulacros de examen corregidos con IA.",
     url: "https://studiflow-ai.vercel.app/",
-    siteName: "StudyFlow AI",
+    siteName: "Apruébalo AI",
     type: "website",
     locale: "es_ES",
-    images: [
-      {
-        url: "/og.png",
-        width: 1200,
-        height: 630,
-        alt: "StudyFlow AI - Simulacros de examen con IA",
-      },
-    ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "StudyFlow AI - Simulacros de examen con tus apuntes",
+    title: "Apruébalo AI",
     description:
-      "Sube un PDF y practica con preguntas tipo test, V/F, mixtas y redactadas.",
-    images: ["/og.png"],
+      "Genera simulacros de examen con IA desde tus apuntes o desde un tema.",
   },
   alternates: {
     canonical: "https://studiflow-ai.vercel.app/",
@@ -68,8 +51,8 @@ export const metadata: Metadata = {
     index: true,
     follow: true,
   },
-   verification: {
-    google: "ryUWajNGTydXsq2tHPZh_QXUqxD1Co3pyyIvaOHmdLE",
+  verification: {
+    google: "CODIGO_GOOGLE",
   },
 };
 
@@ -79,11 +62,13 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="es">
-      <body className={`${geistSans.variable} ${geistMono.variable}`}>
+    <html
+      lang="es"
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+    >
+      <body className="min-h-full flex flex-col">
         {children}
         <Analytics />
-        <SpeedInsights />
       </body>
     </html>
   );

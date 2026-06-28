@@ -151,7 +151,7 @@ export default function PaginaReto() {
             href="/"
             className="mt-6 inline-flex rounded-2xl bg-[#2F80FF] px-5 py-3 text-sm font-black text-white"
           >
-            Volver a StudyFlow AI
+            Volver a Apruébalo AI
           </a>
         </div>
       </main>
@@ -169,7 +169,7 @@ export default function PaginaReto() {
               </div>
 
               <div>
-                <div className="text-2xl font-black">Reto StudyFlow</div>
+                <div className="text-2xl font-black">Reto Apruébalo</div>
                 <p className="text-sm text-blue-100">
                   Alguien te ha retado a hacer este examen.
                 </p>

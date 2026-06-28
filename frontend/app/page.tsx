@@ -699,8 +699,8 @@ export default function Home() {
             : "El plan gratuito permite hasta 20 preguntas por simulacro.",
         detalle:
           tipoPregunta === "desarrollo"
-            ? "Adquiere StudyFlow Plus para generar exámenes de desarrollo más largos."
-            : "Adquiere StudyFlow Plus para generar simulacros de 25, 30 o 50 preguntas.",
+            ? "Adquiere Apruébalo Plus para generar exámenes de desarrollo más largos."
+            : "Adquiere Apruébalo Plus para generar simulacros de 25, 30 o 50 preguntas.",
       });
 
       return;
@@ -762,13 +762,13 @@ export default function Home() {
             titulo:
               data.codigo === "PLAN_PLUS_EXAMENES"
                 ? "Has alcanzado el límite gratuito"
-                : "Función incluida en StudyFlow Plus",
+                : "Función incluida en Apruébalo Plus",
             mensaje:
-              data.error || "Adquiere StudyFlow Plus para aumentar tus límites.",
+              data.error || "Adquiere Apruébalo Plus para aumentar tus límites.",
             detalle:
               data.codigo === "PLAN_PLUS_EXAMENES"
                 ? "El plan gratuito permite 3 exámenes cada 3 días."
-                : "Con StudyFlow Plus podrás generar simulacros más largos.",
+                : "Con Apruébalo Plus podrás generar simulacros más largos.",
           });
 
           setMensaje("");
@@ -899,11 +899,11 @@ export default function Home() {
           data.codigo === "PLAN_PLUS_EXAMENES"
         ) {
           abrirModalPlus({
-            titulo: "Función incluida en StudyFlow Plus",
+            titulo: "Función incluida en Apruébalo Plus",
             mensaje:
-              data.error || "Adquiere StudyFlow Plus para aumentar tus límites.",
+              data.error || "Adquiere Apruébalo Plus para aumentar tus límites.",
             detalle:
-              "Con StudyFlow Plus podrás corregir exámenes redactados más largos.",
+              "Con Apruébalo Plus podrás corregir exámenes redactados más largos.",
           });
 
           setMensaje("");
@@ -977,7 +977,7 @@ export default function Home() {
     if (!resultado) return;
 
     const contenido = [
-      "STUDYFLOW AI - SIMULACRO",
+      "APRÚEBALO AI - SIMULACRO",
       "",
       modoCreacion === "pdf"
         ? `Archivo: ${archivo?.name ?? "PDF"}`
@@ -1018,7 +1018,7 @@ export default function Home() {
     const enlace = document.createElement("a");
 
     enlace.href = url;
-    enlace.download = "simulacro-studyflow.txt";
+    enlace.download = "simulacro-apruebalo.txt";
     enlace.click();
 
     URL.revokeObjectURL(url);
@@ -1043,8 +1043,8 @@ export default function Home() {
         modo: modoCreacion,
         titulo:
           modoCreacion === "tema"
-            ? temaLibre || "Reto StudyFlow"
-            : archivo?.name || "Reto StudyFlow",
+            ? temaLibre || "Reto Apruébalo"
+            : archivo?.name || "Reto Apruébalo",
       }),
     });
 
@@ -1119,7 +1119,7 @@ export default function Home() {
     if (!resultado) return;
 
     const contenido = [
-      "STUDYFLOW AI - SOLUCIONES",
+      "APRÚEBALO AI - SOLUCIONES",
       "",
       modoCreacion === "pdf"
         ? `Archivo: ${archivo?.name ?? "PDF"}`
@@ -1159,7 +1159,7 @@ export default function Home() {
     const enlace = document.createElement("a");
 
     enlace.href = url;
-    enlace.download = "soluciones-studyflow.txt";
+    enlace.download = "soluciones-apruebalo.txt";
     enlace.click();
 
     URL.revokeObjectURL(url);
@@ -1748,7 +1748,7 @@ export default function Home() {
 
     warningBox:
       "mt-4 rounded-2xl border border-amber-300/30 bg-amber-300/10 p-3 text-sm leading-6 text-amber-100",
-    studyflowClean: {
+    apruebaloClean: {
       main: "min-h-screen bg-[#F8FAFC] text-[#020617]",
 
       headerBorder: "border-[#DDE7F3]",
@@ -1835,7 +1835,7 @@ export default function Home() {
       messageError:
         "border-[#FCA5A5] bg-[#FEF2F2] text-[#991B1B]",
     },
-    studyflowPremiumDark: {
+    apruebaloPremiumDark: {
   main:
     "min-h-screen bg-[radial-gradient(circle_at_top_right,#1E3A8A_0%,#172554_35%,#071226_75%,#020617_100%)] text-white",
 
@@ -1925,7 +1925,7 @@ export default function Home() {
 },
   };
 
-  const ACTIVE_THEME = "studyflowPremiumDark"; // Change this to the desired theme key
+  const ACTIVE_THEME = "apruebaloPremiumDark"; // Change this to the desired theme key
   const theme = themes[ACTIVE_THEME];
 
   return (
@@ -1940,7 +1940,7 @@ export default function Home() {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <div className="inline-flex rounded-full border border-blue-300/20 bg-blue-400/10 px-3 py-1 text-xs font-black uppercase tracking-wide text-blue-100">
-                  StudyFlow Plus
+                  Apruébalo Plus
                 </div>
 
                 <h2 className="mt-4 text-2xl font-black">
@@ -2001,7 +2001,7 @@ export default function Home() {
 
         <div>
           <div className="text-2xl font-black text-white">
-            StudyFlow AI
+            Apruébalo AI
           </div>
           <p className="text-sm text-blue-100">
             Simulador inteligente de exámenes
@@ -2156,7 +2156,7 @@ export default function Home() {
               {modoCreacion === "tema" && (
                 <>
                   <p className={`mt-5 text-sm leading-6 ${theme.mutedText}`}>
-                    Escribe el tema y StudyFlow AI generará un examen con
+                    Escribe el tema y Apruébalo AI generará un examen con
                     conocimiento general.
                   </p>
 
@@ -3002,7 +3002,7 @@ export default function Home() {
     </div>
 
     <h2 className="mt-5 text-center text-2xl font-black text-white">
-      Envíanos tu opinión sobre StudyFlow AI
+      Envíanos tu opinión sobre Apruébalo AI
     </h2>
 
     <p className="mx-auto mt-3 max-w-2xl text-center text-sm leading-7 text-blue-100/80">

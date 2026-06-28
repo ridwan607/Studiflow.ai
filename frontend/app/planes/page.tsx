@@ -23,7 +23,7 @@ const planes: PlanLanding[] = [
   {
     id: "free",
     nombre: "Free",
-    descripcion: "Para probar StudyFlow AI y estudiar de forma básica.",
+    descripcion: "Para probar Apruébalo AI y estudiar de forma básica.",
     precio: "0 €",
     limites: {
       examenes: "3 simulacros cada 3 días",
@@ -77,13 +77,13 @@ export default function PlanesPage() {
         >
           <div className="w-full max-w-lg rounded-3xl border border-white/10 bg-[#081226] p-6 text-white shadow-2xl shadow-black/40">
             <div className="inline-flex rounded-full border border-blue-300/20 bg-blue-400/10 px-3 py-1 text-xs font-black uppercase tracking-wide text-blue-100">
-              StudyFlow Plus
+              Apruébalo Plus
             </div>
 
             <h2 className="mt-4 text-2xl font-black">Próximamente</h2>
 
             <p className="mt-4 text-sm leading-7 text-blue-100/90">
-              StudyFlow Plus todavía no está disponible. Estamos preparando más
+              Apruébalo Plus todavía no está disponible. Estamos preparando más
               simulacros, preguntas más largas, más correcciones redactadas y
               nuevas funciones de repaso.
             </p>
@@ -123,8 +123,8 @@ export default function PlanesPage() {
           </h1>
 
           <p className="mx-auto mt-5 max-w-2xl text-sm leading-7 text-blue-100/75 sm:text-base">
-            StudyFlow AI empieza con un plan gratuito para probar la app.
-            StudyFlow Plus llegará más adelante con más simulacros, preguntas
+            Apruébalo AI empieza con un plan gratuito para probar la app.
+            Apruébalo Plus llegará más adelante con más simulacros, preguntas
             largas y funciones avanzadas para repasar mejor.
           </p>
         </div>
