@@ -13,13 +13,16 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const baseUrl = "https://apruebalo-ai.vercel.app";
+
 export const metadata: Metadata = {
-  metadataBase: new URL("https://studiflow-ai.vercel.app"),
+  metadataBase: new URL(baseUrl),
   title: "Apruébalo AI - Simulacros de examen con IA",
   description:
     "Apruébalo AI convierte tus apuntes en PDF o cualquier tema en simulacros de examen generados con IA.",
   keywords: [
     "Apruébalo AI",
+    "apruebalo ai",
     "simulacros de examen con IA",
     "generar test desde PDF",
     "preguntas de examen con IA",
@@ -30,22 +33,22 @@ export const metadata: Metadata = {
     "IA para estudiar",
   ],
   openGraph: {
-    title: "Apruébalo AI",
+    title: "Apruébalo AI - Simulacros de examen con IA",
     description:
       "Convierte tus apuntes o cualquier tema en simulacros de examen corregidos con IA.",
-    url: "https://studiflow-ai.vercel.app/",
+    url: baseUrl,
     siteName: "Apruébalo AI",
     type: "website",
     locale: "es_ES",
   },
   twitter: {
     card: "summary_large_image",
-    title: "Apruébalo AI",
+    title: "Apruébalo AI - Simulacros de examen con IA",
     description:
       "Genera simulacros de examen con IA desde tus apuntes o desde un tema.",
   },
   alternates: {
-    canonical: "https://studiflow-ai.vercel.app/",
+    canonical: baseUrl,
   },
   robots: {
     index: true,

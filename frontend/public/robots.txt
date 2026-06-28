@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://studiflow-ai.vercel.app/sitemap.xml
