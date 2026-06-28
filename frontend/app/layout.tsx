@@ -34,7 +34,7 @@ export const metadata: Metadata = {
     title: "Apruébalo AI",
     description:
       "Convierte tus apuntes o cualquier tema en simulacros de examen corregidos con IA.",
-    url: "https://apruebalo-ai.vercel.app/",
+    url: "https://apruebalo-ai.vercel.app",
     siteName: "Apruébalo AI",
     type: "website",
     locale: "es_ES",
@@ -46,7 +46,7 @@ export const metadata: Metadata = {
       "Genera simulacros de examen con IA desde tus apuntes o desde un tema.",
   },
   alternates: {
-    canonical: "https://apruebalo-ai.vercel.app/",
+    canonical: "https://apruebalo-ai.vercel.app",
   },
   robots: {
     index: true,
