@@ -643,6 +643,18 @@ export default function Home() {
     }
   };
 
+  const descartarPDF = () => {
+  setArchivo(null);
+  setInfoPDF(null);
+  setResultado(null);
+  setRespuestas({});
+  setCorreccionesDesarrollo({});
+  setCorregido(false);
+  setHistorialActivoId(null);
+  setError("");
+  setMensaje("PDF descartado. Puedes subir otro archivo.");
+};
+
 
   const esDeveloper = planActual === "developer";
 
@@ -2106,31 +2118,64 @@ export default function Home() {
                     con PDFs donde el texto se puede seleccionar.
                   </p>
 
-                  <label className={theme.uploadBox}>
-                    <span className={theme.primaryButton}>
-                      {cargandoPDF ? "Leyendo PDF..." : "Subir PDF"}
-                    </span>
+                  {archivo && infoPDF ? (
+  <div className={theme.uploadBox}>
+    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#21D4A2]/30 bg-[#21D4A2]/10 text-2xl">
+      ✅
+    </div>
 
-                    <span
-                      className={`mt-4 text-sm font-semibold ${theme.mutedText}`}
-                    >
-                      Arrastra o selecciona un archivo
-                    </span>
+    <p className={`mt-4 text-lg font-black ${theme.cardTitle}`}>
+      PDF leído correctamente. Configura debajo las características del examen
+    </p>
 
-                    <span className={`mt-2 text-xs ${theme.softText}`}>
-                      Máximo {MAX_FILE_SIZE_MB} MB
-                    </span>
+    <p className={`mt-3 max-w-full break-words text-center text-sm font-black ${theme.mutedText}`}>
+      {archivo.name}
+    </p>
 
-                    <input
-                      type="file"
-                      accept="application/pdf"
-                      className="hidden"
-                      onChange={seleccionarPDF}
-                      disabled={
-                        cargandoPDF || generando || corrigiendoDesarrollo
-                      }
-                    />
-                  </label>
+    <p className={`mt-2 text-xs ${theme.softText}`}>
+      {infoPDF.paginas} páginas ·{" "}
+      {infoPDF.caracteresUsados.toLocaleString("es-ES")} caracteres usados
+    </p>
+
+    {infoPDF.textoRecortado && (
+      <p className="mt-3 max-w-xs text-center text-xs leading-5 text-yellow-300">
+        El documento es largo. Se ha usado una parte del texto para mantener el
+        simulacro estable.
+      </p>
+    )}
+
+    <button
+      type="button"
+      onClick={descartarPDF}
+      disabled={cargandoPDF || generando || corrigiendoDesarrollo}
+      className="mt-5 rounded-2xl border border-white/10 bg-white/10 px-5 py-3 text-sm font-black text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-60"
+    >
+      Descartar y subir nuevo PDF
+    </button>
+  </div>
+) : (
+    <label className={theme.uploadBox}>
+      <span className={theme.primaryButton}>
+        {cargandoPDF ? "Leyendo PDF..." : "Subir PDF"}
+      </span>
+
+      <span className={`mt-4 text-sm font-semibold ${theme.mutedText}`}>
+        Arrastra o selecciona un archivo
+      </span>
+
+      <span className={`mt-2 text-xs ${theme.softText}`}>
+        Máximo {MAX_FILE_SIZE_MB} MB
+      </span>
+
+      <input
+        type="file"
+        accept="application/pdf"
+        className="hidden"
+        onChange={seleccionarPDF}
+        disabled={cargandoPDF || generando || corrigiendoDesarrollo}
+      />
+    </label>
+  )}
 
                   {archivo && infoPDF && (
                     <div className={theme.loadedPdfBox}>
