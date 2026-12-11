@@ -1,8 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
 import { obtenerContextoDispositivo } from "@/lib/device-id";
 import {
-  consultarUsoActual,
-  consumirIntentoExamen,
+  devolverIntentoExamen,
+  obtenerIpCliente,
+  reservarIntentoExamen,
   validarCantidadPreguntas,
   type TipoPregunta,
 } from "@/lib/rate-limit";
@@ -1001,44 +1002,54 @@ export async function POST(request: Request) {
       caracteresUsados = tema.length + instruccionesTema.length;
     }
 
-    const usoActual = await consultarUsoActual(
+    // El intento se reserva ANTES de llamar a Gemini (atómico en Redis), así que
+    // varias peticiones simultáneas no pueden saltarse el límite.
+    const ip = obtenerIpCliente(request);
+
+    const rateLimit = await reservarIntentoExamen(
       contexto.deviceId,
+      ip,
       contexto.plan
     );
 
-    if (!usoActual.permitido) {
+    if (!rateLimit.permitido) {
       return Response.json(
         {
-          error:
-            "Has alcanzado el límite gratuito de 3 exámenes cada 3 días. Adquiere StudyFlow Plus para aumentar el número de exámenes.",
-          codigo: "PLAN_PLUS_EXAMENES",
-          usados: usoActual.usados,
-          limite: usoActual.limite,
-          restantes: usoActual.restantes,
-          segundosHastaReset: usoActual.segundosHastaReset,
+          error: rateLimit.mensaje,
+          codigo: rateLimit.codigo,
+          usados: rateLimit.usados,
+          limite: rateLimit.limite,
+          restantes: rateLimit.restantes,
+          segundosHastaReset: rateLimit.segundosHastaReset,
           plan: contexto.plan,
         },
         { status: 429 }
       );
     }
 
-    const resultadoValidado = await generarResultadoFinal({
-      modo,
-      textoUsado,
-      tema,
-      nivel,
-      instruccionesTema,
-      cantidadPreguntas,
-      tipoPregunta,
-      chunksTotales,
-      chunksUsados,
-      caracteresUsados,
-    });
+    let resultadoValidado: Awaited<ReturnType<typeof generarResultadoFinal>>;
 
-    const rateLimit = await consumirIntentoExamen(
-      contexto.deviceId,
-      contexto.plan
-    );
+    try {
+      resultadoValidado = await generarResultadoFinal({
+        modo,
+        textoUsado,
+        tema,
+        nivel,
+        instruccionesTema,
+        cantidadPreguntas,
+        tipoPregunta,
+        chunksTotales,
+        chunksUsados,
+        caracteresUsados,
+      });
+    } catch (error) {
+      // Si la generación falla, no cuenta como intento.
+      await devolverIntentoExamen(contexto.deviceId, ip, contexto.plan).catch(
+        (errorDevolucion) =>
+          console.error("Error devolviendo intento:", errorDevolucion)
+      );
+      throw error;
+    }
 
     return Response.json({
       ...resultadoValidado,
